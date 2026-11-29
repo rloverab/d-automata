@@ -19,9 +19,18 @@ from websockets import ConnectionClosedError, ConnectionClosedOK
 
 from config.config import settings
 from core.models import Signal
+from db.manager import create_manager_from_settings
+from db.models import RoundRecord, TradeRecord
+from db.round_store import RoundStore
+from db.trade_store import TradeStore
 from optimizer.duration_optimizer import DurationOptimizer
 from risk.recovery_matrix_calculator import RecoveryMatrixCalculator, TradeResult
-from strategies.packs_strategy import ZScoreReversionConfig, ZScoreReversionStrategy
+from strategies.packs_strategy import (
+    VolatilitySqueezeConfig,
+    VolatilitySqueezeStrategy,
+    ZScoreReversionConfig,
+    ZScoreReversionStrategy,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +64,13 @@ class TradingEngine:
         )
         self.symbol = symbol
 
+        # Persistencia en CouchDB
+        self._db_manager = create_manager_from_settings(settings)
+        self.round_store = RoundStore(db_name=settings.DB_NAME, manager=self._db_manager)
+        self.trade_store = TradeStore(db_name=settings.DB_NAME, manager=self._db_manager)
+        self._current_round: Optional[RoundRecord] = None
+        self._db_lock = asyncio.Lock()
+
         # Modo de reconexión global
         self._reconnection_mode = mode
         self._last_user_alert: float = 0.0
@@ -70,14 +86,25 @@ class TradingEngine:
         self.tick_queue = asyncio.Queue(maxsize=100)
 
         # Estrategia y filtros
-        self.strategy = ZScoreReversionStrategy(
-            ZScoreReversionConfig(
-                short_window=3,
-                long_window=40,
-                z_threshold=2.85,
-                default_duration=4,
+        # self.strategy = ZScoreReversionStrategy(
+        #     ZScoreReversionConfig(
+        #         short_window=5,
+        #         long_window=40,
+        #         z_threshold=2.85,
+        #         default_duration=4,
+        #     )
+        # )
+        self.strategy = VolatilitySqueezeStrategy(
+            VolatilitySqueezeConfig(
+                short_atr_window=5,
+                long_atr_window=60,
+                compression_ratio=0.40,
+                squeeze_ticks=4,
+                breakout_multiplier=2.0,
+                default_duration=7,
             )
         )
+
         self.filters = []
         self.duration = self.strategy.config.default_duration
 
@@ -130,7 +157,7 @@ class TradingEngine:
         self._seconds_per_tick = 0.0
 
         # Optimizador de duración y polaridad de señal
-        self._optimizer_enabled = True
+        self._optimizer_enabled = False
         self._optimizer_invert_enabled = True
         self._optimizer_interval_seconds = 60
         self._optimizer_task: Optional[asyncio.Task] = None
@@ -139,18 +166,18 @@ class TradingEngine:
         self.duration_optimizer = DurationOptimizer(
             strategy=self.strategy,
             filters=self.filters,
-            duration_range=range(1, 11),
-            min_win_rate=0.6,
+            duration_range=range(7, 9),
+            min_win_rate=0.55,
             max_trades_per_round=self.max_trades,
             payout_pct=self.payout_pct,
             min_sample_size=5,
-            hysteresis_margin=0.15,
+            hysteresis_margin=0.1,
             evaluate_inversion=self._optimizer_invert_enabled,
-            max_buffer_size=3600,
+            max_buffer_size=1800,
         )
 
         self._invert_signal: bool = False
-        self._inverted_signal: bool = False
+        self._inverted_signal: bool = True
 
         self.session_start_balance: float = 0.0
 
@@ -212,6 +239,16 @@ class TradingEngine:
 
         await self._market_data_client.connect()
         await self._trading_client.connect()
+
+        # Cerrar rondas activas huérfanas de ejecuciones anteriores antes de iniciar
+        try:
+            closed_orphans = await asyncio.to_thread(
+                self.round_store.close_all_active_rounds, "ORPHAN_ON_STARTUP"
+            )
+            if closed_orphans > 0:
+                logger.warning(f"🧹 Cerradas {closed_orphans} rondas activas previas al iniciar")
+        except Exception as exc:
+            logger.error(f"❌ Error limpiando rondas huérfanas al iniciar: {exc}")
 
         if not await self._initialize_new_round():
             logger.critical("❌ No se pudo inicializar la primera ronda. Deteniendo motor.")
@@ -588,11 +625,13 @@ class TradingEngine:
                 logger.error("🔌 No se pudo establecer conexión de trading, abortando trade")
                 return
 
+            stake_amount = float(round(bet["next_bet"], 2))
+
             try:
                 br = await self._trading_client.trade(
                     contract_type=signal.direction,
                     underlying_symbol=self.symbol,
-                    amount=float(round(bet["next_bet"], 2)),
+                    amount=stake_amount,
                     duration=signal.duration,
                     duration_unit=signal.duration_unit,
                 )
@@ -608,7 +647,7 @@ class TradingEngine:
                     br = await self._trading_client.trade(
                         contract_type=signal.direction,
                         underlying_symbol=self.symbol,
-                        amount=float(round(bet["next_bet"], 2)),
+                        amount=stake_amount,
                         duration=signal.duration,
                         duration_unit=signal.duration_unit,
                     )
@@ -658,9 +697,16 @@ class TradingEngine:
                 logger.error(f"❌ Contrato {br.contract_id} sin resultado definitivo")
                 return
 
-            result: TradeResult = "win" if contract.profit > 0 else "loss"
+            profit = float(getattr(contract, "profit", 0.0) or 0.0)
+            if profit > 0:
+                result: TradeResult = "win"
+            elif profit < 0:
+                result = "loss"
+            else:
+                result = "draw"
+
             self.trade_results.append(result)
-            self.remaining_capital += contract.profit
+            self.remaining_capital += profit
 
             should_activate_cooldown = False
 
@@ -684,9 +730,19 @@ class TradingEngine:
             if current_pnl > self.max_round_pnl:
                 self.max_round_pnl = current_pnl
 
+            # Persistir trade y actualizar métricas de la ronda activa en CouchDB
+            await self._save_trade_to_db(
+                contract=contract,
+                signal=signal,
+                stake=stake_amount,
+                profit=profit,
+                result=result,
+                current_pnl=current_pnl,
+            )
+
             logger.info(
                 f"✅ Trade completado: {result} | "
-                f"Profit: {contract.profit:.2f} | "
+                f"Profit: {profit:.2f} | "
                 f"Capital restante: {self.remaining_capital:.2f}"
             )
 
@@ -753,25 +809,69 @@ class TradingEngine:
 
         return False
 
-    async def _save_trade_to_db(self, contract, signal, bet, result: TradeResult) -> None:
-        """Guarda el trade en CouchDB para auditoría."""
-        try:
-            trade_doc = {
-                "type": "trade",
-                "timestamp": datetime.now(UTC).isoformat(),
-                "symbol": self.symbol,
-                "direction": signal.direction,
-                "amount": bet["next_bet"],
-                "duration": signal.duration,
-                "result": result,
-                "profit": contract.profit,
-                "remaining_capital": self.remaining_capital,
-                "round_wins": sum(1 for r in self.trade_results if r == "win"),
-                "round_losses": sum(1 for r in self.trade_results if r == "loss"),
-            }
-            logger.debug(f"💾 Trade guardado en DB: {trade_doc}")
-        except Exception as e:
-            logger.error(f"❌ Error guardando trade en DB: {e}")
+    async def _save_trade_to_db(
+        self,
+        contract: OpenContract,
+        signal: Signal,
+        stake: float,
+        profit: float,
+        result: TradeResult,
+        current_pnl: float,
+    ) -> None:
+        """Guarda el TradeRecord y actualiza el progreso de la ronda en CouchDB."""
+        async with self._db_lock:
+            try:
+                round_id = self._current_round.id if self._current_round else None
+                payout = float(getattr(contract, "payout", 0.0) or 0.0)
+                contract_id = getattr(contract, "contract_id", None)
+                entry_epoch = getattr(contract, "date_start", None) or getattr(
+                    contract, "entry_tick_time", None
+                )
+                exit_epoch = getattr(contract, "date_expiry", None) or getattr(
+                    contract, "exit_tick_time", None
+                )
+
+                trade_record = TradeRecord(
+                    round_id=round_id,
+                    contract_id=contract_id,
+                    symbol=self.symbol,
+                    strategy=type(self.strategy).__name__,
+                    direction=signal.direction,
+                    duration=signal.duration,
+                    duration_unit=signal.duration_unit,
+                    inverted_signal=self._inverted_signal,
+                    stake=stake,
+                    payout=payout,
+                    profit=profit,
+                    result=result,
+                    remaining_capital=float(self.remaining_capital),
+                    entry_epoch=entry_epoch,
+                    exit_epoch=exit_epoch,
+                    extras=dict(getattr(signal, "extras", None) or {}),
+                )
+
+                saved_trade = await asyncio.to_thread(self.trade_store.save_trade, trade_record)
+                logger.debug(f"💾 Trade guardado en DB: {saved_trade.id} ({result}, profit={profit:.2f})")
+
+                if self._current_round is not None:
+                    self._current_round.trades_count += 1
+                    self._current_round.results.append(result)
+                    if result == "win":
+                        self._current_round.wins += 1
+                    elif result == "loss":
+                        self._current_round.losses += 1
+                    self._current_round.net_pnl = float(
+                        self.remaining_capital - self.initial_round_capital
+                    )
+                    self._current_round.max_round_pnl = float(
+                        max(self._current_round.max_round_pnl, current_pnl)
+                    )
+                    self._current_round = await asyncio.to_thread(
+                        self.round_store.save_round, self._current_round
+                    )
+
+            except Exception as e:
+                logger.error(f"❌ Error guardando trade/ronda en DB: {e}", exc_info=True)
 
     async def _load_initial_ticks(self, count: int = 3600, verbose: bool = False) -> None:
         """Carga histórico de ticks con manejo de errores."""
@@ -842,7 +942,7 @@ class TradingEngine:
         return True
 
     async def _initialize_new_round(self) -> bool:
-        """Consulta el balance real y asigna capital para una nueva ronda."""
+        """Consulta el balance real, asigna capital y crea el RoundRecord en CouchDB."""
         try:
             balance_resp = await self._trading_client.get_balance()
             current_total_balance = float(balance_resp.balance)
@@ -878,6 +978,25 @@ class TradingEngine:
                 initial_round_capital=self.initial_round_capital
             )
 
+            async with self._db_lock:
+                round_record = RoundRecord(
+                    symbol=self.symbol,
+                    strategy=type(self.strategy).__name__,
+                    duration_ticks=int(self.duration),
+                    inverted_signal=bool(self._inverted_signal),
+                    max_trades=int(self.max_trades),
+                    target_wins=int(self.target_wins),
+                    payout_pct=float(self.payout_pct),
+                    initial_capital=float(self.initial_round_capital),
+                    round_target_profit=float(self.round_target_profit),
+                    net_pnl=0.0,
+                    max_round_pnl=0.0,
+                    active=True,
+                )
+                self._current_round = await asyncio.to_thread(
+                    self.round_store.save_round, round_record
+                )
+
             equity_change = current_total_balance - self.session_start_balance
             equity_change_pct = (
                 (equity_change / self.session_start_balance) * 100
@@ -893,7 +1012,7 @@ class TradingEngine:
                 status_line = f"   ├─ Drawdown vs Inicio Sesión: -${drawdown:.2f} (-{drawdown_pct:.2f}%)"
 
             logger.info(
-                f"✅ Nueva ronda iniciada.\n"
+                f"✅ Nueva ronda iniciada [{self._current_round.id}].\n"
                 f"   ├─ Asignación Ronda: ${self.remaining_capital:.2f} (de ${current_total_balance:.2f} disponibles)\n"
                 f"{status_line}\n"
                 f"   └─ Target PnL (Ganancia Neta de la Ronda): ${self.round_target_profit:.2f}"
@@ -902,14 +1021,37 @@ class TradingEngine:
             return True
 
         except Exception as e:
-            logger.error(f"❌ Error al consultar balance para nueva ronda: {e}", exc_info=True)
+            logger.error(f"❌ Error al consultar balance / crear ronda: {e}", exc_info=True)
             return False
 
     async def _finalize_round(self, reason: str) -> None:
-        """Registra el cierre de la ronda en CouchDB para auditoría y análisis de riesgo."""
+        """Cierra y persiste la ronda activa en CouchDB."""
         wins = sum(1 for r in self.trade_results if r == "win")
         losses = sum(1 for r in self.trade_results if r == "loss")
-        net_round_profit = self.remaining_capital - self.initial_round_capital
+        net_round_profit = float(self.remaining_capital - self.initial_round_capital)
+
+        async with self._db_lock:
+            if self._current_round is not None:
+                try:
+                    now_dt = datetime.now(UTC)
+                    self._current_round.active = False
+                    self._current_round.close_reason = reason
+                    self._current_round.closed_at = now_dt.isoformat()
+                    self._current_round.final_capital = float(self.remaining_capital)
+                    self._current_round.net_pnl = net_round_profit
+                    self._current_round.max_round_pnl = float(
+                        max(self._current_round.max_round_pnl, self.max_round_pnl)
+                    )
+                    self._current_round.wins = wins
+                    self._current_round.losses = losses
+                    self._current_round.trades_count = len(self.trade_results)
+                    self._current_round.results = list(self.trade_results)
+
+                    await asyncio.to_thread(self.round_store.save_round, self._current_round)
+                except Exception as exc:
+                    logger.error(f"❌ Error cerrando ronda en DB: {exc}", exc_info=True)
+                finally:
+                    self._current_round = None
 
         logger.info(
             f"💾 Ronda registrada: {wins}W / {losses}L | Motivo: {reason} | PnL: {net_round_profit:.2f}"
@@ -948,14 +1090,12 @@ class TradingEngine:
 
                 changed = False
 
-                # Si no hay duración recomendada, se conserva la duración actual
                 if decision.duration is not None and decision.duration != self.duration:
                     old_duration = self.duration
                     self.duration = decision.duration
                     changed = True
                     logger.info(f"🔄 DURACIÓN ACTUALIZADA: {old_duration} → {self.duration}")
 
-                # Si se evalúa inversión y hay recomendación, actualizar; si es None, conservar actual
                 if (
                     self._optimizer_invert_enabled
                     and decision.inverted_signal is not None
@@ -1022,7 +1162,6 @@ class TradingEngine:
 
                 current_time = asyncio.get_running_loop().time()
 
-                # Verificar MarketDataClient
                 if not self._market_data_client.is_connection_stable:
                     if md_disconnected_since is None:
                         md_disconnected_since = current_time
@@ -1046,7 +1185,6 @@ class TradingEngine:
                         logger.info("✅ MarketDataClient reconectado")
                         md_disconnected_since = None
 
-                # Verificar TradingClient
                 if not self._trading_client.is_connection_stable:
                     if trading_disconnected_since is None:
                         trading_disconnected_since = current_time
@@ -1090,6 +1228,9 @@ class TradingEngine:
             if self._active_trades:
                 logger.info(f"⏳ Esperando {len(self._active_trades)} trades activos...")
                 await asyncio.wait(self._active_trades, timeout=30.0)
+
+            if self._current_round is not None:
+                await self._finalize_round("SESSION_STOP")
 
             await self._market_data_client.disconnect()
             await self._trading_client.disconnect()

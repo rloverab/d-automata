@@ -9,6 +9,13 @@ class Settings(BaseSettings):
     # Broker (Deriv)
     DERIV_TOKEN: str = ""
     DERIV_APP_ID: str = ""
+    
+    # CouchDB
+    DB_CONN_URL: str = "localhost"
+    DB_CONN_PORT: int = 5984
+    DB_CONN_USER: str = "user"
+    DB_CONN_PASSWORD: str = "password"
+    DB_NAME: str = "db-name"
 
     model_config = SettingsConfigDict(
         env_file=".env",

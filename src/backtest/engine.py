@@ -636,15 +636,26 @@ async def main():
         format="%(asctime)s | %(levelname)s | %(message)s",
     )
 
-    from strategies.packs_strategy import ZScoreReversionConfig, ZScoreReversionStrategy
+    # from strategies.packs_strategy import ZScoreReversionConfig, ZScoreReversionStrategy
 
-    strategy = ZScoreReversionStrategy(
-        ZScoreReversionConfig(
-            short_window=3,
-            long_window=40,
-            z_threshold=2.85,
-        )
-    )
+    # strategy = ZScoreReversionStrategy(
+    #     ZScoreReversionConfig(
+    #         short_window=5,
+    #         long_window=40,
+    #         z_threshold=2.85,
+    #     )
+    # )
+
+    from strategies.packs_strategy import VolatilitySqueezeStrategy, VolatilitySqueezeConfig
+
+    strategy = VolatilitySqueezeStrategy(VolatilitySqueezeConfig(
+        short_atr_window=5,
+        long_atr_window=45,
+        compression_ratio=0.45,
+        squeeze_ticks=5,
+        breakout_multiplier=1.8,
+        default_duration=8
+    ))
 
     filters = []
     symbol = "1HZ100V"
@@ -672,10 +683,11 @@ async def main():
             duration=duration,
             invert_signal=False,
             inverted_signal=False,
+            max_buffer_size=1800
         )
 
         if len(ticks) == 0:
-            await engine.load_ticks(symbol, 1800)
+            await engine.load_ticks(symbol, 50000)
             ticks = engine.ticks_buffer
             TickExporter.to_jsonl(ticks, out_dir / f"ticks_{symbol}.jsonl")
             TickExporter.to_csv(ticks, out_dir / f"ticks_{symbol}.csv")
