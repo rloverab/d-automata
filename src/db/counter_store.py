@@ -1,8 +1,12 @@
+from datetime import UTC, datetime
 import time
+from typing import TypeVar
 from pydantic import BaseModel
 
 from config.config import settings
 from db.manager import CouchDBManager, create_manager_from_settings
+
+ModelT = TypeVar("ModelT", bound=BaseModel)
 
 
 class CounterDoc(BaseModel):
@@ -24,6 +28,38 @@ class CounterStore:
         self._manager = manager or create_manager_from_settings(settings)
         self._db = self._manager.get_db(db_name)
 
+    @staticmethod
+    def _unpack_save_result(save_result) -> tuple[str, str]:
+        if isinstance(save_result, tuple) and len(save_result) == 3:
+            ok, doc_id, rev = save_result
+            if not ok or not doc_id:
+                raise RuntimeError(f"CouchDB no confirmó el guardado: {save_result!r}")
+            return str(doc_id), str(rev)
+
+        if isinstance(save_result, tuple) and len(save_result) == 2:
+            doc_id, rev = save_result
+            return str(doc_id), str(rev)
+
+        raise RuntimeError(f"Respuesta inesperada de db.save(): {save_result!r}")
+
+    def _save_model(self, model: ModelT, payload: dict | None = None) -> ModelT:
+        if hasattr(model, "updated_at"):
+            setattr(model, "updated_at", datetime.now(UTC))
+
+        doc_payload = (
+            payload
+            if payload is not None
+            else model.model_dump(mode="json", by_alias=True, exclude_none=True)
+        )
+        doc_id, rev = self._unpack_save_result(self._db.save(doc_payload))
+
+        if hasattr(model, "id"):
+            setattr(model, "id", doc_id)
+        if hasattr(model, "rev"):
+            setattr(model, "rev", rev)
+
+        return model
+
     def get_next_id(self, counter_id: str, max_retries: int = 8) -> int:
         if not counter_id:
             raise ValueError("counter_id no puede estar vacío")
@@ -40,13 +76,14 @@ class CounterStore:
                 counter = CounterDoc(id=counter_id, last_id=1)
 
             try:
-                _id, _rev = self._db.save(counter.to_couch_doc())
-                if _id:
-                    return counter.last_id
+                self._save_model(counter, payload=counter.to_couch_doc())
+                return counter.last_id
             except Exception as exc:
                 if "conflict" in str(exc).lower() and attempt < max_retries - 1:
                     time.sleep(0.02 * (attempt + 1))
                     continue
                 raise
 
-        raise RuntimeError(f"No se pudo incrementar contador '{counter_id}' tras {max_retries} intentos")
+        raise RuntimeError(
+            f"No se pudo incrementar contador '{counter_id}' tras {max_retries} intentos"
+        )

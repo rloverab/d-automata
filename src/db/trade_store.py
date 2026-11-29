@@ -6,17 +6,12 @@ from db.models import TradeRecord
 
 class TradeStore(CounterStore):
     def save_trade(self, trade_doc: TradeRecord) -> TradeRecord:
-        now = datetime.now(UTC)
         if not trade_doc.id:
+            now = datetime.now(UTC)
             seq = self.get_next_id(f"counter:trade:{now.year:04d}:{now.month:02d}")
             trade_doc.id = f"trade-{now.year:04d}-{now.month:02d}-{seq:04d}"
 
-        trade_doc.updated_at = now
-        payload = trade_doc.model_dump(mode="json", by_alias=True, exclude_none=True)
-        _id, _rev = self._db.save(payload)
-        trade_doc.id = _id
-        trade_doc.rev = _rev
-        return trade_doc
+        return self._save_model(trade_doc)
 
     def get_recent_trades(self, limit: int = 200) -> list[TradeRecord]:
         rows = self._db.view(

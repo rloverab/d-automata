@@ -157,7 +157,7 @@ class TradingEngine:
         self._seconds_per_tick = 0.0
 
         # Optimizador de duración y polaridad de señal
-        self._optimizer_enabled = False
+        self._optimizer_enabled = True
         self._optimizer_invert_enabled = True
         self._optimizer_interval_seconds = 60
         self._optimizer_task: Optional[asyncio.Task] = None
@@ -166,18 +166,18 @@ class TradingEngine:
         self.duration_optimizer = DurationOptimizer(
             strategy=self.strategy,
             filters=self.filters,
-            duration_range=range(7, 9),
+            duration_range=range(1, 11),
             min_win_rate=0.55,
             max_trades_per_round=self.max_trades,
             payout_pct=self.payout_pct,
             min_sample_size=5,
-            hysteresis_margin=0.1,
+            hysteresis_margin=0.05,
             evaluate_inversion=self._optimizer_invert_enabled,
             max_buffer_size=1800,
         )
 
         self._invert_signal: bool = False
-        self._inverted_signal: bool = True
+        self._inverted_signal: bool = False
 
         self.session_start_balance: float = 0.0
 

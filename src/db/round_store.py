@@ -6,17 +6,12 @@ from db.models import RoundRecord
 
 class RoundStore(CounterStore):
     def save_round(self, round_doc: RoundRecord) -> RoundRecord:
-        now = datetime.now(UTC)
         if not round_doc.id:
+            now = datetime.now(UTC)
             seq = self.get_next_id(f"counter:round:{now.year:04d}:{now.month:02d}")
             round_doc.id = f"round-{now.year:04d}-{now.month:02d}-{seq:04d}"
 
-        round_doc.updated_at = now
-        payload = round_doc.model_dump(mode="json", by_alias=True, exclude_none=True)
-        _id, _rev = self._db.save(payload)
-        round_doc.id = _id
-        round_doc.rev = _rev
-        return round_doc
+        return self._save_model(round_doc)
 
     def get_active_round(self) -> RoundRecord | None:
         rows = self._db.view("rounds", "by-active-and-id").rows
