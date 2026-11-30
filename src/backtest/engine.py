@@ -658,7 +658,7 @@ async def main():
     ))
 
     filters = []
-    symbol = "1HZ100V"
+    symbol = "1HZ10V"
     run_tag = datetime.now().strftime("%Y%m%d_%H%M%S")
     out_dir = Path("exports") / f"{symbol}_{run_tag}"
 

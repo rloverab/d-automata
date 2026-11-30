@@ -1,12 +1,21 @@
 from datetime import UTC, datetime
+import logging
 
 from db.counter_store import CounterStore
 from db.models import TradeRecord
 
+logger = logging.getLogger(__name__)
+logger.setLevel(logging.WARNING)
+
 
 class TradeStore(CounterStore):
     def save_trade(self, trade_doc: TradeRecord) -> TradeRecord:
-        if not trade_doc.id:
+        if (
+            isinstance(trade_doc.id, bool)
+            or not isinstance(trade_doc.id, str)
+            or not trade_doc.id.strip()
+        ):
+            trade_doc.id = None
             now = datetime.now(UTC)
             seq = self.get_next_id(f"counter:trade:{now.year:04d}:{now.month:02d}")
             trade_doc.id = f"trade-{now.year:04d}-{now.month:02d}-{seq:04d}"
@@ -26,6 +35,20 @@ class TradeStore(CounterStore):
             if row.doc:
                 out.append(TradeRecord.model_validate(row.doc))
         return out
+
+    def get_all_trades(self, symbol: str | None = None) -> list[TradeRecord]:
+        result = self._db.all_docs(include_docs=True)
+        rows = result.get("rows", []) if isinstance(result, dict) else getattr(result, "rows", [])
+        trades: list[TradeRecord] = []
+        for row in rows:
+            doc = row.get("doc") if isinstance(row, dict) else getattr(row, "doc", None)
+            if not doc or doc.get("docType") != "trade":
+                continue
+            if symbol and doc.get("symbol") != symbol:
+                continue
+            trades.append(TradeRecord.model_validate(doc))
+        trades.sort(key=lambda t: t.created_at)
+        return trades
 
     def get_stats_by_symbol(self) -> list[dict]:
         rows = self._db.view("trades", "stats-by-symbol", group=True).rows

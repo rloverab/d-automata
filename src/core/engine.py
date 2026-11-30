@@ -1,4 +1,3 @@
-# engine.py
 """
 Motor de Trading Optimizado
 Arquitectura: Producer-Consumer con manejo robusto de errores y reconexión unificada
@@ -11,6 +10,7 @@ from datetime import UTC, datetime
 import logging
 import math
 from typing import Optional
+from uuid import uuid4
 
 from derivpy import MarketDataClient, OpenContract, Tick, TradingClient
 from derivpy.exceptions import DerivAPIError, DerivConnectionError
@@ -36,7 +36,13 @@ logger = logging.getLogger(__name__)
 
 
 class TradingEngine:
-    def __init__(self, account_id: str, symbol: str, mode: ReconnectionMode):
+    def __init__(
+        self,
+        account_id: str,
+        symbol: str,
+        mode: ReconnectionMode,
+        persist_rounds: bool = False,
+    ):
         md_config = ReconnectionConfig(
             mode=mode,
             max_delay=120.0,
@@ -64,11 +70,13 @@ class TradingEngine:
         )
         self.symbol = symbol
 
-        # Persistencia en CouchDB
+        # Persistencia en CouchDB: priorizamos trades; persist_rounds=False inicia rondas limpias en memoria
         self._db_manager = create_manager_from_settings(settings)
+        self.persist_rounds = persist_rounds
         self.round_store = RoundStore(db_name=settings.DB_NAME, manager=self._db_manager)
         self.trade_store = TradeStore(db_name=settings.DB_NAME, manager=self._db_manager)
         self._current_round: Optional[RoundRecord] = None
+        self._memory_round_id: Optional[str] = None
         self._db_lock = asyncio.Lock()
 
         # Modo de reconexión global
@@ -86,14 +94,6 @@ class TradingEngine:
         self.tick_queue = asyncio.Queue(maxsize=100)
 
         # Estrategia y filtros
-        # self.strategy = ZScoreReversionStrategy(
-        #     ZScoreReversionConfig(
-        #         short_window=5,
-        #         long_window=40,
-        #         z_threshold=2.85,
-        #         default_duration=4,
-        #     )
-        # )
         self.strategy = VolatilitySqueezeStrategy(
             VolatilitySqueezeConfig(
                 short_atr_window=5,
@@ -158,7 +158,7 @@ class TradingEngine:
 
         # Optimizador de duración y polaridad de señal
         self._optimizer_enabled = True
-        self._optimizer_invert_enabled = True
+        self._optimizer_invert_enabled = False
         self._optimizer_interval_seconds = 60
         self._optimizer_task: Optional[asyncio.Task] = None
         self._last_optimizer_run: float = 0
@@ -171,13 +171,13 @@ class TradingEngine:
             max_trades_per_round=self.max_trades,
             payout_pct=self.payout_pct,
             min_sample_size=5,
-            hysteresis_margin=0.05,
+            hysteresis_margin=0.025,
             evaluate_inversion=self._optimizer_invert_enabled,
-            max_buffer_size=1800,
+            max_buffer_size=900,
         )
 
         self._invert_signal: bool = False
-        self._inverted_signal: bool = False
+        self._inverted_signal: bool = True
 
         self.session_start_balance: float = 0.0
 
@@ -185,7 +185,7 @@ class TradingEngine:
         """Inicia el motor con arquitectura producer-consumer."""
         self._is_running = True
         self._shutdown_event.clear()
-        logger.info(f"🚀 Iniciando TradingEngine para: {self.symbol}")
+        logger.info("🚀 Iniciando TradingEngine para: %s (persist_rounds=%s)", self.symbol, self.persist_rounds)
 
         async def handle_connection_event(
             client_name: str,
@@ -195,14 +195,14 @@ class TradingEngine:
             """Manejador centralizado de eventos de conexión."""
             try:
                 if event == ReconnectionEvent.REQUIRES_HISTORY_RELOAD:
-                    logger.info(f"🔄 {client_name}: Recarga de histórico requerida")
+                    logger.debug("🔄 %s: Recarga de histórico requerida", client_name)
                     if client_name == "MarketDataClient":
                         await self._load_initial_ticks()
                         self._last_tick_received = asyncio.get_running_loop().time()
                     return True
 
                 elif event == ReconnectionEvent.HEALTH_CHECK_PASSED:
-                    logger.debug(f"✅ {client_name}: Recuperación completa")
+                    logger.debug("✅ %s: Recuperación completa", client_name)
                     if client_name == "MarketDataClient":
                         self._last_tick_received = asyncio.get_running_loop().time()
                     return True
@@ -212,8 +212,9 @@ class TradingEngine:
                         current_time = asyncio.get_running_loop().time()
                         if current_time - self._last_user_alert > self._alert_cooldown:
                             logger.critical(
-                                f"🚨 ALERTA: {client_name} fallo #{failure_count}. "
-                                f"Modo supervivencia activo."
+                                "🚨 ALERTA: %s fallo #%d. Modo supervivencia activo.",
+                                client_name,
+                                failure_count,
                             )
                             self._last_user_alert = current_time
 
@@ -223,7 +224,9 @@ class TradingEngine:
                         return True
                     else:
                         logger.critical(
-                            f"💀 {client_name} fallo fatal #{failure_count}. Deteniendo motor."
+                            "💀 %s fallo fatal #%d. Deteniendo motor.",
+                            client_name,
+                            failure_count,
                         )
                         asyncio.create_task(self.stop())
                         return False
@@ -231,7 +234,7 @@ class TradingEngine:
                 return True
 
             except Exception as exc:
-                logger.error(f"❌ Error en manejador de eventos: {exc}", exc_info=True)
+                logger.error("❌ Error en manejador de eventos: %s", exc, exc_info=True)
                 return event != ReconnectionEvent.FATAL_FAILURE
 
         self._market_data_client.set_event_callback(handle_connection_event, timeout=15.0)
@@ -240,18 +243,8 @@ class TradingEngine:
         await self._market_data_client.connect()
         await self._trading_client.connect()
 
-        # Cerrar rondas activas huérfanas de ejecuciones anteriores antes de iniciar
-        try:
-            closed_orphans = await asyncio.to_thread(
-                self.round_store.close_all_active_rounds, "ORPHAN_ON_STARTUP"
-            )
-            if closed_orphans > 0:
-                logger.warning(f"🧹 Cerradas {closed_orphans} rondas activas previas al iniciar")
-        except Exception as exc:
-            logger.error(f"❌ Error limpiando rondas huérfanas al iniciar: {exc}")
-
-        if not await self._initialize_new_round():
-            logger.critical("❌ No se pudo inicializar la primera ronda. Deteniendo motor.")
+        if not await self._prepare_startup_round():
+            logger.critical("❌ No se pudo preparar el capital inicial. Deteniendo motor.")
             self._is_running = False
             await self.stop()
             return
@@ -296,9 +289,56 @@ class TradingEngine:
         except asyncio.CancelledError:
             logger.info("⏹️ Motor cancelado")
         except Exception as e:
-            logger.error(f"❌ Error crítico en el motor: {e}", exc_info=True)
+            logger.error("❌ Error crítico en el motor: %s", e, exc_info=True)
         finally:
             await self.stop()
+
+    async def _prepare_startup_round(self) -> bool:
+        """Prepara el estado en memoria desde cero al iniciar; si persist_rounds=True, cierra huérfanas."""
+        if self.persist_rounds:
+            try:
+                closed_orphans = await asyncio.to_thread(
+                    self.round_store.close_all_active_rounds, "ORPHAN_ON_STARTUP"
+                )
+                if closed_orphans > 0:
+                    logger.warning("🧹 Cerradas %d rondas activas previas al iniciar", closed_orphans)
+            except Exception as exc:
+                logger.error("❌ Error limpiando rondas huérfanas al iniciar: %s", exc)
+
+        balance_resp = await self._trading_client.get_balance()
+        current_total_balance = float(balance_resp.balance)
+
+        if self.session_start_balance == 0.0:
+            self.session_start_balance = current_total_balance
+
+        if current_total_balance <= self.stop_loss:
+            logger.critical("🛑 STOP LOSS GLOBAL ALCANZADO. Balance: %s", current_total_balance)
+            self._is_running = False
+            return False
+
+        if current_total_balance >= self.take_profit:
+            logger.info("🎯 TAKE PROFIT GLOBAL ALCANZADO. Balance: %s", current_total_balance)
+            self._is_running = False
+            return False
+
+        if current_total_balance < self.min_bet:
+            logger.critical(
+                "💀 BALANCE CRÍTICO. Insuficiente para el trade mínimo (%s < 0.35)",
+                current_total_balance,
+            )
+            self._is_running = False
+            return False
+
+        self.initial_round_capital = min(self.round_allocation, current_total_balance)
+        self.remaining_capital = self.initial_round_capital
+        self.trade_results.clear()
+        self.max_round_pnl = 0.0
+        self.round_target_profit = self.recovery_calculator.get_round_target_profit(
+            initial_round_capital=self.initial_round_capital
+        )
+        self._current_round = None
+        self._memory_round_id = None
+        return True
 
     async def _tick_producer(self) -> None:
         """
@@ -336,7 +376,7 @@ class TradingEngine:
                     try:
                         self.tick_queue.put_nowait(tick)
                     except asyncio.QueueFull:
-                        logger.warning("⚠️ Cola de ticks llena, descartando tick antiguo")
+                        logger.debug("⚠️ Cola de ticks llena, descartando tick antiguo")
                         try:
                             self.tick_queue.get_nowait()
                             self.tick_queue.put_nowait(tick)
@@ -348,13 +388,13 @@ class TradingEngine:
                     await asyncio.sleep(1.0)
 
             except DerivConnectionError as e:
-                logger.warning(f"🔌 Desconexión en stream de market data: {e}")
+                logger.warning("🔌 Desconexión en stream de market data: %s", e)
                 await asyncio.sleep(1.0)
             except asyncio.CancelledError:
                 logger.info("⏹️ Producer cancelado")
                 raise
             except Exception as e:
-                logger.error(f"❌ Error en producer: {e}", exc_info=True)
+                logger.error("❌ Error en producer: %s", e, exc_info=True)
                 await asyncio.sleep(2.0)
 
     async def _health_monitor(self) -> None:
@@ -362,7 +402,7 @@ class TradingEngine:
         zombie_timeout = self._market_data_client._reconnection_config.zombie_timeout
         check_interval = self._market_data_client._reconnection_config.health_check_interval
 
-        logger.info(
+        logger.debug(
             "🏥 Health Monitor | Modo: %s | Zombie timeout: %ss",
             self._reconnection_mode.name,
             zombie_timeout,
@@ -388,8 +428,8 @@ class TradingEngine:
                 if time_since_last_tick > zombie_timeout:
                     if self._reconnection_mode == ReconnectionMode.INFINITE_RETRY:
                         logger.warning(
-                            f"⚠️ Sin ticks por {time_since_last_tick:.0f}s (conexión zombie). "
-                            f"Forzando reconexión de MarketDataClient y limpieza..."
+                            "⚠️ Sin ticks por %.0fs (conexión zombie). Forzando reconexión...",
+                            time_since_last_tick,
                         )
                         await self._market_data_client.force_reconnect(
                             reason=f"Sin ticks durante {time_since_last_tick:.0f}s"
@@ -399,8 +439,8 @@ class TradingEngine:
                         self._last_tick_received = asyncio.get_running_loop().time()
                     else:
                         logger.critical(
-                            f"💀 Health Monitor: Sin ticks por {time_since_last_tick:.0f}s. "
-                            f"Deteniendo motor."
+                            "💀 Health Monitor: Sin ticks por %.0fs. Deteniendo motor.",
+                            time_since_last_tick,
                         )
                         await self.stop()
                         break
@@ -409,7 +449,7 @@ class TradingEngine:
                 logger.info("⏹️ Health Monitor cancelado")
                 break
             except Exception as e:
-                logger.error(f"Error en Health Monitor: {e}", exc_info=True)
+                logger.error("Error en Health Monitor: %s", e, exc_info=True)
 
     async def _emergency_cleanup(self) -> None:
         """Limpieza profunda periódica para prevenir memory leaks."""
@@ -426,24 +466,24 @@ class TradingEngine:
                     portfolio = await self._trading_client.get_portfolio()
                     if portfolio:
                         logger.warning(
-                            f"⚠️ {len(portfolio)} contratos abiertos detectados "
-                            f"durante limpieza de emergencia"
+                            "⚠️ %d contratos abiertos detectados durante limpieza de emergencia",
+                            len(portfolio),
                         )
                 except Exception as e:
-                    logger.error(f"Error verificando portfolio: {e}")
+                    logger.error("Error verificando portfolio: %s", e)
 
             if self._market_data_client.is_connection_stable:
                 await self._load_initial_ticks()
-            logger.info("✅ Limpieza profunda completada")
+            logger.debug("✅ Limpieza profunda completada")
 
         except Exception as e:
-            logger.error(f"❌ Error en limpieza de emergencia: {e}", exc_info=True)
+            logger.error("❌ Error en limpieza de emergencia: %s", e, exc_info=True)
 
     def _cleanup_trade_task(self, task: asyncio.Task) -> None:
         """Elimina la tarea del conjunto de activos cuando termina."""
         self._active_trades.discard(task)
         if not task.cancelled() and task.exception():
-            logger.error(f"❌ Trade terminado con error no manejado: {task.exception()}")
+            logger.error("❌ Trade terminado con error no manejado: %s", task.exception())
 
     async def _signal_consumer(self) -> None:
         """Consumer que maneja cooldown como omisión de señales individuales."""
@@ -480,15 +520,15 @@ class TradingEngine:
                 current_time = asyncio.get_running_loop().time()
                 if current_time - last_log_time > 60.0:
                     logger.debug(
-                        f"📊 Métricas del motor (últimos 60s):\n"
-                        f"  ├─ Ticks procesados: {ticks_processed}\n"
-                        f"  ├─ Evaluaciones intentadas: {signals_attempted}\n"
-                        f"  ├─ Señales generadas: {signals_generated}\n"
-                        f"  ├─ Señales post-filtro: {signals_passed_filter}\n"
-                        f"  ├─ Señales omitidas (cooldown): {signals_omitted}\n"
-                        f"  ├─ Trades ejecutados: {signals_executed}\n"
-                        f"  ├─ Cola pendiente: {self.tick_queue.qsize()}\n"
-                        f"  └─ Tasks activas: {len(self._active_trades)}"
+                        "📊 Métricas (60s): ticks=%d | int=%d | gen=%d | filt=%d | omit=%d | exec=%d | cola=%d | tasks=%d",
+                        ticks_processed,
+                        signals_attempted,
+                        signals_generated,
+                        signals_passed_filter,
+                        signals_omitted,
+                        signals_executed,
+                        self.tick_queue.qsize(),
+                        len(self._active_trades),
                     )
                     ticks_processed = signals_attempted = signals_generated = 0
                     signals_passed_filter = signals_executed = signals_omitted = 0
@@ -536,11 +576,17 @@ class TradingEngine:
                     self._active_trades.add(cooldown_task)
 
                     logger.info(
-                        f"⏸️ Cooldown: Omitiendo señal {signal.direction} "
-                        f"({self._cooldown_signals_omitted + 1}/{self._cooldown_omissions}) "
-                        f"- Duración: {signal.duration} ticks"
+                        "⏸️ Cooldown: Omitiendo señal %s (%d/%d) - Duración: %s ticks",
+                        signal.direction,
+                        self._cooldown_signals_omitted + 1,
+                        self._cooldown_omissions,
+                        signal.duration,
                     )
                     continue
+
+                if not self._has_active_round_state():
+                    if not await self._initialize_new_round():
+                        continue
 
                 bet = self.recovery_calculator.calculate_next_bet(
                     history=list(self.trade_results),
@@ -559,8 +605,13 @@ class TradingEngine:
                 logger.info("⏹️ Consumer cancelado")
                 break
             except Exception as e:
-                logger.error(f"❌ Error en consumer: {e}", exc_info=True)
+                logger.error("❌ Error en consumer: %s", e, exc_info=True)
                 await asyncio.sleep(1.0)
+
+    def _has_active_round_state(self) -> bool:
+        if self.persist_rounds:
+            return self._current_round is not None
+        return self._memory_round_id is not None
 
     async def _execute_cooldown_for_signal(
         self, signal: Signal, seconds_per_tick: float = 1.0
@@ -569,25 +620,26 @@ class TradingEngine:
         try:
             cooldown_seconds = signal.duration * seconds_per_tick
             logger.debug(
-                f"⏸️ Cooldown virtual: Esperando {cooldown_seconds:.0f}s "
-                f"(señal de {signal.duration} ticks)"
+                "⏸️ Cooldown virtual: Esperando %.0fs (señal de %s ticks)",
+                cooldown_seconds,
+                signal.duration,
             )
             await asyncio.sleep(cooldown_seconds)
 
             self._cooldown_signals_omitted += 1
             if self._cooldown_signals_omitted >= self._cooldown_omissions:
                 logger.info(
-                    f"✅ Cooldown finalizado: {self._cooldown_omissions} señales omitidas. "
-                    f"Reanudando operaciones normales."
+                    "✅ Cooldown finalizado: %d señales omitidas. Reanudando operaciones.",
+                    self._cooldown_omissions,
                 )
                 self._in_cooldown = False
                 self._cooldown_signals_omitted = 0
                 self._consecutive_losses = 0
 
         except asyncio.CancelledError:
-            logger.info("⏹️ Cooldown virtual cancelado")
+            logger.debug("⏹️ Cooldown virtual cancelado")
         except Exception as e:
-            logger.error(f"❌ Error durante cooldown virtual: {e}", exc_info=True)
+            logger.error("❌ Error durante cooldown virtual: %s", e, exc_info=True)
 
     def _can_execute_trade(self) -> bool:
         """Valida si se puede ejecutar un trade en este momento."""
@@ -597,7 +649,9 @@ class TradingEngine:
 
         if self.remaining_capital < self.min_bet:
             logger.warning(
-                f"⚠️ Capital de ronda insuficiente: {self.remaining_capital:.2f} < {self.min_bet}"
+                "⚠️ Capital de ronda insuficiente: %.2f < %s",
+                self.remaining_capital,
+                self.min_bet,
             )
             return False
 
@@ -605,7 +659,9 @@ class TradingEngine:
         if active_count >= self._max_concurrent_trades:
             if not self._concurrency_warning_logged:
                 logger.debug(
-                    f"⚠️ Límite de concurrencia alcanzado: {active_count}/{self._max_concurrent_trades} trades activos"
+                    "⚠️ Límite de concurrencia alcanzado: %d/%d trades activos",
+                    active_count,
+                    self._max_concurrent_trades,
                 )
                 self._concurrency_warning_logged = True
             return False
@@ -617,8 +673,10 @@ class TradingEngine:
         """Ejecuta un trade delegando la reconexión al gestor único de TradingClient."""
         try:
             logger.info(
-                f"💼 Ejecutando trade: {signal.direction} @ {bet['next_bet']} | "
-                f"Señal invertida: {'si' if self._inverted_signal else 'no'}"
+                "💼 Ejecutando trade: %s @ %s | Invertida: %s",
+                signal.direction,
+                bet["next_bet"],
+                "si" if self._inverted_signal else "no",
             )
 
             if not await self._ensure_trading_connection(timeout=15.0):
@@ -636,8 +694,7 @@ class TradingEngine:
                     duration_unit=signal.duration_unit,
                 )
             except (ConnectionClosedOK, ConnectionClosedError, DerivConnectionError) as e:
-                logger.warning(f"🔌 Conexión interrumpida durante trade: {e}")
-                logger.info("🔄 Esperando estabilización de TradingClient para reintentar...")
+                logger.warning("🔌 Conexión interrumpida durante trade: %s", e)
 
                 if not await self._ensure_trading_connection(timeout=20.0):
                     logger.error("❌ No se pudo restablecer conexión, abortando trade")
@@ -652,7 +709,7 @@ class TradingEngine:
                         duration_unit=signal.duration_unit,
                     )
                 except Exception as retry_error:
-                    logger.error(f"❌ Error en reintento de trade: {retry_error}")
+                    logger.error("❌ Error en reintento de trade: %s", retry_error)
                     return
 
             max_wait = signal.duration * 2 + 30
@@ -666,9 +723,9 @@ class TradingEngine:
                         if c.is_expired and c.status != "open":
                             break
             except asyncio.TimeoutError:
-                logger.error(f"⏱️ Timeout esperando expiración del contrato {br.contract_id}")
+                logger.error("⏱️ Timeout esperando expiración del contrato %s", br.contract_id)
             except DerivConnectionError as e:
-                logger.warning(f"🔌 Conexión perdida durante watch_contract: {e}")
+                logger.warning("🔌 Conexión perdida durante watch_contract: %s", e)
                 await self._ensure_trading_connection(timeout=20.0)
 
             contract: OpenContract | None = None
@@ -684,17 +741,21 @@ class TradingEngine:
                 except DerivConnectionError:
                     if attempt < max_retries - 1:
                         logger.warning(
-                            f"🔄 Retry {attempt + 1}/{max_retries} para obtener contrato {br.contract_id}"
+                            "🔄 Retry %d/%d para obtener contrato %s",
+                            attempt + 1,
+                            max_retries,
+                            br.contract_id,
                         )
                         await asyncio.sleep(2.0)
                     else:
                         logger.error(
-                            f"❌ No se pudo obtener resultado del contrato {br.contract_id}"
+                            "❌ No se pudo obtener resultado del contrato %s",
+                            br.contract_id,
                         )
                         return
 
             if contract is None:
-                logger.error(f"❌ Contrato {br.contract_id} sin resultado definitivo")
+                logger.error("❌ Contrato %s sin resultado definitivo", br.contract_id)
                 return
 
             profit = float(getattr(contract, "profit", 0.0) or 0.0)
@@ -713,24 +774,24 @@ class TradingEngine:
             if self._use_cooldown:
                 if result == "loss":
                     self._consecutive_losses += 1
-                    logger.info(f"📉 Loss consecutivo #{self._consecutive_losses}")
+                    logger.info("📉 Loss consecutivo #%d", self._consecutive_losses)
 
                     if self._consecutive_losses >= self._cooldown_threshold:
                         logger.warning(
-                            f"⚠️ {self._consecutive_losses} losses consecutivos detectados. "
-                            f"Activando cooldown de {self._cooldown_omissions} señales."
+                            "⚠️ %d losses consecutivos detectados. Activando cooldown de %d señales.",
+                            self._consecutive_losses,
+                            self._cooldown_omissions,
                         )
                         should_activate_cooldown = True
                 else:
                     if self._consecutive_losses > 0:
-                        logger.info("✅ Win detectado. Reseteando contador de losses consecutivos.")
+                        logger.debug("✅ Win detectado. Reseteando contador de losses consecutivos.")
                     self._consecutive_losses = 0
 
             current_pnl = self.remaining_capital - self.initial_round_capital
             if current_pnl > self.max_round_pnl:
                 self.max_round_pnl = current_pnl
 
-            # Persistir trade y actualizar métricas de la ronda activa en CouchDB
             await self._save_trade_to_db(
                 contract=contract,
                 signal=signal,
@@ -741,9 +802,10 @@ class TradingEngine:
             )
 
             logger.info(
-                f"✅ Trade completado: {result} | "
-                f"Profit: {profit:.2f} | "
-                f"Capital restante: {self.remaining_capital:.2f}"
+                "✅ Trade completado: %s | Profit: %.2f | Capital restante: %.2f",
+                result,
+                profit,
+                self.remaining_capital,
             )
 
             if self.use_early_exit:
@@ -752,8 +814,9 @@ class TradingEngine:
                     self.round_target_profit,
                 ):
                     logger.info(
-                        f"🎯 Early Exit activado: PnL ${current_pnl:.2f} >= "
-                        f"{self.early_exit_threshold * 100:.0f}% del target"
+                        "🎯 Early Exit activado: PnL $%.2f >= %.0f%% del target",
+                        current_pnl,
+                        self.early_exit_threshold * 100,
                     )
                     await self._finalize_round("EARLY_EXIT_PROFIT_THRESHOLD")
                     await self._initialize_new_round()
@@ -763,11 +826,15 @@ class TradingEngine:
                 current_pnl, self.max_round_pnl
             ):
                 logger.warning(
-                    f"📉 Trailing Stop Activado: PnL cayó de ${self.max_round_pnl:.2f} a ${current_pnl:.2f}"
+                    "📉 Trailing Stop Activado: PnL cayó de $%.2f a $%.2f",
+                    self.max_round_pnl,
+                    current_pnl,
                 )
                 await self._finalize_round("TRAILING_STOP_ACTIVATED")
                 await self._initialize_new_round()
                 return
+
+            await self._evaluate_round_completion()
 
             balance = await self._trading_client.get_balance()
             if balance.balance >= self.take_profit:
@@ -784,17 +851,51 @@ class TradingEngine:
                 self._in_cooldown = True
                 self._cooldown_signals_omitted = 0
                 logger.info(
-                    f"⏸️ Cooldown activado: Próximas {self._cooldown_omissions} señales serán omitidas"
+                    "⏸️ Cooldown activado: Próximas %d señales serán omitidas",
+                    self._cooldown_omissions,
                 )
 
         except DerivConnectionError as e:
-            logger.error(f"🔌 Error de conexión durante trade: {e}")
+            logger.error("🔌 Error de conexión durante trade: %s", e)
 
         except DerivAPIError as e:
-            logger.error(f"❌ Error de API durante trade: {e}")
+            logger.error("❌ Error de API durante trade: %s", e)
 
         except Exception as e:
-            logger.error(f"❌ Error inesperado en trade: {e}", exc_info=True)
+            logger.error("❌ Error inesperado en trade: %s", e, exc_info=True)
+
+    async def _evaluate_round_completion(self) -> None:
+        """Cierra la ronda actual y prepara una nueva si se cumple target_wins, max_trades o estado no ACTIVE."""
+        if not self._has_active_round_state():
+            return
+
+        wins = sum(1 for r in self.trade_results if r == "win")
+        trades_done = len(self.trade_results)
+        bet_info = self.recovery_calculator.calculate_next_bet(
+            history=list(self.trade_results),
+            current_round_capital=self.remaining_capital,
+        )
+
+        close_reason: Optional[str] = None
+        if wins >= self.target_wins:
+            close_reason = "TARGET_WINS_REACHED"
+        elif bet_info.get("status") != "ACTIVE":
+            close_reason = str(bet_info.get("status"))
+        elif trades_done >= self.max_trades:
+            close_reason = "MAX_TRADES_REACHED"
+
+        if close_reason:
+            logger.debug(
+                "🔄 Ronda completada (%s) | %d/%d trades | %d wins",
+                close_reason,
+                trades_done,
+                self.max_trades,
+                wins,
+            )
+            self._consecutive_losses = 0
+            await self._finalize_round(close_reason)
+            if self._is_running and not self._shutdown_event.is_set():
+                await self._initialize_new_round()
 
     def _is_circuit_breaker_open(self) -> bool:
         """Verifica si el circuit breaker está activo."""
@@ -818,10 +919,16 @@ class TradingEngine:
         result: TradeResult,
         current_pnl: float,
     ) -> None:
-        """Guarda el TradeRecord y actualiza el progreso de la ronda en CouchDB."""
+        """Guarda el TradeRecord en CouchDB (y actualiza RoundRecord solo si persist_rounds=True)."""
         async with self._db_lock:
             try:
-                round_id = self._current_round.id if self._current_round else None
+                if self.persist_rounds:
+                    round_id = self._current_round.id if self._current_round else None
+                else:
+                    if not self._memory_round_id:
+                        self._memory_round_id = f"mem-round-{uuid4().hex[:8]}"
+                    round_id = self._memory_round_id
+
                 payout = float(getattr(contract, "payout", 0.0) or 0.0)
                 contract_id = getattr(contract, "contract_id", None)
                 entry_epoch = getattr(contract, "date_start", None) or getattr(
@@ -851,9 +958,9 @@ class TradingEngine:
                 )
 
                 saved_trade = await asyncio.to_thread(self.trade_store.save_trade, trade_record)
-                logger.debug(f"💾 Trade guardado en DB: {saved_trade.id} ({result}, profit={profit:.2f})")
+                logger.debug("💾 Trade guardado en DB: %s (%s, profit=%.2f)", saved_trade.id, result, profit)
 
-                if self._current_round is not None:
+                if self.persist_rounds and self._current_round is not None:
                     self._current_round.trades_count += 1
                     self._current_round.results.append(result)
                     if result == "win":
@@ -871,7 +978,7 @@ class TradingEngine:
                     )
 
             except Exception as e:
-                logger.error(f"❌ Error guardando trade/ronda en DB: {e}", exc_info=True)
+                logger.error("❌ Error guardando trade en DB: %s", e, exc_info=True)
 
     async def _load_initial_ticks(self, count: int = 3600, verbose: bool = False) -> None:
         """Carga histórico de ticks con manejo de errores."""
@@ -900,20 +1007,23 @@ class TradingEngine:
             self.ticks_buffer.extend(sorted_ticks)
 
             if len(all_ticks) > 0 and verbose:
-                logger.info(f"✅ Cargados {len(all_ticks)} ticks históricos")
+                logger.debug("✅ Cargados %d ticks históricos", len(all_ticks))
 
         except Exception as e:
-            logger.error(f"❌ Error cargando ticks iniciales: {e}")
+            logger.error("❌ Error cargando ticks iniciales: %s", e)
 
     async def _ensure_active_round(self) -> bool:
-        """Gestiona el ciclo de vida de la ronda."""
+        """Gestiona la rotación de ronda en memoria (y en CouchDB solo si persist_rounds=True)."""
+        if not self._has_active_round_state():
+            return True
+
         bet_info = self.recovery_calculator.calculate_next_bet(
             history=list(self.trade_results),
             current_round_capital=self.remaining_capital,
         )
 
         if bet_info["status"] != "ACTIVE":
-            logger.warning(f"🔄 Ronda finalizada. Motivo: {bet_info['status']}.")
+            logger.debug("🔄 Ronda finalizada. Motivo: %s", bet_info["status"])
             self._consecutive_losses = 0
 
             await self._finalize_round(bet_info["status"])
@@ -942,7 +1052,7 @@ class TradingEngine:
         return True
 
     async def _initialize_new_round(self) -> bool:
-        """Consulta el balance real, asigna capital y crea el RoundRecord en CouchDB."""
+        """Consulta el balance real y asigna capital; crea RoundRecord en DB solo si persist_rounds=True."""
         try:
             balance_resp = await self._trading_client.get_balance()
             current_total_balance = float(balance_resp.balance)
@@ -951,18 +1061,19 @@ class TradingEngine:
                 self.session_start_balance = current_total_balance
 
             if current_total_balance <= self.stop_loss:
-                logger.critical(f"🛑 STOP LOSS GLOBAL ALCANZADO. Balance: {current_total_balance}")
+                logger.critical("🛑 STOP LOSS GLOBAL ALCANZADO. Balance: %s", current_total_balance)
                 self._is_running = False
                 return False
 
             if current_total_balance >= self.take_profit:
-                logger.info(f"🎯 TAKE PROFIT GLOBAL ALCANZADO. Balance: {current_total_balance}")
+                logger.info("🎯 TAKE PROFIT GLOBAL ALCANZADO. Balance: %s", current_total_balance)
                 self._is_running = False
                 return False
 
             if current_total_balance < self.min_bet:
                 logger.critical(
-                    f"💀 BALANCE CRÍTICO. Insuficiente para el trade mínimo ({current_total_balance} < 0.35)"
+                    "💀 BALANCE CRÍTICO. Insuficiente para el trade mínimo (%s < 0.35)",
+                    current_total_balance,
                 )
                 self._is_running = False
                 return False
@@ -973,95 +1084,91 @@ class TradingEngine:
             self.remaining_capital = new_round_capital
             self.trade_results.clear()
             self.max_round_pnl = 0.0
+            self._memory_round_id = f"mem-round-{uuid4().hex[:8]}"
 
             self.round_target_profit = self.recovery_calculator.get_round_target_profit(
                 initial_round_capital=self.initial_round_capital
             )
 
-            async with self._db_lock:
-                round_record = RoundRecord(
-                    symbol=self.symbol,
-                    strategy=type(self.strategy).__name__,
-                    duration_ticks=int(self.duration),
-                    inverted_signal=bool(self._inverted_signal),
-                    max_trades=int(self.max_trades),
-                    target_wins=int(self.target_wins),
-                    payout_pct=float(self.payout_pct),
-                    initial_capital=float(self.initial_round_capital),
-                    round_target_profit=float(self.round_target_profit),
-                    net_pnl=0.0,
-                    max_round_pnl=0.0,
-                    active=True,
-                )
-                self._current_round = await asyncio.to_thread(
-                    self.round_store.save_round, round_record
-                )
+            if self.persist_rounds:
+                async with self._db_lock:
+                    round_record = RoundRecord(
+                        symbol=self.symbol,
+                        strategy=type(self.strategy).__name__,
+                        duration_ticks=int(self.duration),
+                        inverted_signal=bool(self._inverted_signal),
+                        max_trades=int(self.max_trades),
+                        target_wins=int(self.target_wins),
+                        payout_pct=float(self.payout_pct),
+                        initial_capital=float(self.initial_round_capital),
+                        round_target_profit=float(self.round_target_profit),
+                        net_pnl=0.0,
+                        max_round_pnl=0.0,
+                        active=True,
+                    )
+                    self._current_round = await asyncio.to_thread(
+                        self.round_store.save_round, round_record
+                    )
 
-            equity_change = current_total_balance - self.session_start_balance
-            equity_change_pct = (
-                (equity_change / self.session_start_balance) * 100
-                if self.session_start_balance > 0
-                else 0.0
-            )
-
-            if equity_change >= 0:
-                status_line = f"   ├─ Equity vs Inicio Sesión: +${equity_change:.2f} (+{equity_change_pct:.2f}%)"
-            else:
-                drawdown = abs(equity_change)
-                drawdown_pct = abs(equity_change_pct)
-                status_line = f"   ├─ Drawdown vs Inicio Sesión: -${drawdown:.2f} (-{drawdown_pct:.2f}%)"
-
-            logger.info(
-                f"✅ Nueva ronda iniciada [{self._current_round.id}].\n"
-                f"   ├─ Asignación Ronda: ${self.remaining_capital:.2f} (de ${current_total_balance:.2f} disponibles)\n"
-                f"{status_line}\n"
-                f"   └─ Target PnL (Ganancia Neta de la Ronda): ${self.round_target_profit:.2f}"
+            logger.debug(
+                "✅ Nueva ronda [%s] | Asig: $%.2f (disp: $%.2f) | Target: $%.2f",
+                self._current_round.id if self._current_round else self._memory_round_id,
+                self.remaining_capital,
+                current_total_balance,
+                self.round_target_profit,
             )
 
             return True
 
         except Exception as e:
-            logger.error(f"❌ Error al consultar balance / crear ronda: {e}", exc_info=True)
+            logger.error("❌ Error al consultar balance / inicializar ronda: %s", e, exc_info=True)
             return False
 
     async def _finalize_round(self, reason: str) -> None:
-        """Cierra y persiste la ronda activa en CouchDB."""
+        """Limpia estado de ronda en memoria (y cierra en CouchDB solo si persist_rounds=True)."""
         wins = sum(1 for r in self.trade_results if r == "win")
         losses = sum(1 for r in self.trade_results if r == "loss")
         net_round_profit = float(self.remaining_capital - self.initial_round_capital)
 
-        async with self._db_lock:
-            if self._current_round is not None:
-                try:
-                    now_dt = datetime.now(UTC)
-                    self._current_round.active = False
-                    self._current_round.close_reason = reason
-                    self._current_round.closed_at = now_dt.isoformat()
-                    self._current_round.final_capital = float(self.remaining_capital)
-                    self._current_round.net_pnl = net_round_profit
-                    self._current_round.max_round_pnl = float(
-                        max(self._current_round.max_round_pnl, self.max_round_pnl)
-                    )
-                    self._current_round.wins = wins
-                    self._current_round.losses = losses
-                    self._current_round.trades_count = len(self.trade_results)
-                    self._current_round.results = list(self.trade_results)
+        if self.persist_rounds:
+            async with self._db_lock:
+                if self._current_round is not None:
+                    try:
+                        now_dt = datetime.now(UTC)
+                        self._current_round.active = False
+                        self._current_round.close_reason = reason
+                        self._current_round.closed_at = now_dt.isoformat()
+                        self._current_round.final_capital = float(self.remaining_capital)
+                        self._current_round.net_pnl = net_round_profit
+                        self._current_round.max_round_pnl = float(
+                            max(self._current_round.max_round_pnl, self.max_round_pnl)
+                        )
+                        self._current_round.wins = wins
+                        self._current_round.losses = losses
+                        self._current_round.trades_count = len(self.trade_results)
+                        self._current_round.results = list(self.trade_results)
 
-                    await asyncio.to_thread(self.round_store.save_round, self._current_round)
-                except Exception as exc:
-                    logger.error(f"❌ Error cerrando ronda en DB: {exc}", exc_info=True)
-                finally:
-                    self._current_round = None
+                        await asyncio.to_thread(self.round_store.save_round, self._current_round)
+                    except Exception as exc:
+                        logger.error("❌ Error cerrando ronda en DB: %s", exc, exc_info=True)
+                    finally:
+                        self._current_round = None
 
-        logger.info(
-            f"💾 Ronda registrada: {wins}W / {losses}L | Motivo: {reason} | PnL: {net_round_profit:.2f}"
+        self._memory_round_id = None
+        logger.debug(
+            "Ronda finalizada: %dW / %dL | Motivo: %s | PnL: %.2f",
+            wins,
+            losses,
+            reason,
+            net_round_profit,
         )
 
     async def _duration_optimizer_loop(self) -> None:
         """Tarea en background que ejecuta el optimizador periódicamente."""
-        logger.info(
-            f"🔬 Optimizador iniciado | Intervalo: {self._optimizer_interval_seconds}s | "
-            f"Evaluar inversión: {self._optimizer_invert_enabled}"
+        logger.debug(
+            "🔬 Optimizador iniciado | Intervalo: %ds | Evaluar inversión: %s",
+            self._optimizer_interval_seconds,
+            self._optimizer_invert_enabled,
         )
 
         await asyncio.sleep(15)
@@ -1094,7 +1201,7 @@ class TradingEngine:
                     old_duration = self.duration
                     self.duration = decision.duration
                     changed = True
-                    logger.info(f"🔄 DURACIÓN ACTUALIZADA: {old_duration} → {self.duration}")
+                    logger.info("🔄 DURACIÓN ACTUALIZADA: %s → %s", old_duration, self.duration)
 
                 if (
                     self._optimizer_invert_enabled
@@ -1105,7 +1212,9 @@ class TradingEngine:
                     self._inverted_signal = decision.inverted_signal
                     changed = True
                     logger.info(
-                        f"🔀 INVERSIÓN DE SEÑAL ACTUALIZADA: {old_inverted} → {self._inverted_signal}"
+                        "🔀 INVERSIÓN DE SEÑAL ACTUALIZADA: %s → %s",
+                        old_inverted,
+                        self._inverted_signal,
                     )
 
                 if changed:
@@ -1114,21 +1223,22 @@ class TradingEngine:
             except asyncio.CancelledError:
                 break
             except Exception as e:
-                logger.error(f"❌ Error en optimizador de duración: {e}", exc_info=True)
+                logger.error("❌ Error en optimizador de duración: %s", e, exc_info=True)
                 await asyncio.sleep(30)
 
-        logger.info("🔬 Optimizador de duración detenido")
+        logger.debug("🔬 Optimizador de duración detenido")
 
     async def _save_optimizer_change(self) -> None:
-        """Guarda cambios del optimizador en CouchDB para auditoría."""
+        """Registra cambios del optimizador."""
         try:
             logger.debug(
-                f"💾 Cambio de optimizador -> Duración: {self.duration}, "
-                f"Invertida: {self._inverted_signal} "
-                f"| Resumen: {self.duration_optimizer.get_recommendation_summary()}"
+                "Cambio de optimizador -> Duración: %s, Invertida: %s | %s",
+                self.duration,
+                self._inverted_signal,
+                self.duration_optimizer.get_recommendation_summary(),
             )
         except Exception as e:
-            logger.error(f"Error guardando cambio de optimizador: {e}")
+            logger.error("Error registrando cambio de optimizador: %s", e)
 
     async def _ensure_trading_connection(self, timeout: float = 15.0) -> bool:
         """
@@ -1173,8 +1283,8 @@ class TradingEngine:
                             and not self._market_data_client.is_reconnecting
                         ):
                             logger.critical(
-                                f"💀 MarketDataClient desconectado por {disconnected_duration:.0f}s "
-                                f"sin tarea activa. Disparando force_reconnect..."
+                                "💀 MarketDataClient desconectado por %.0fs sin tarea activa. Disparando force_reconnect...",
+                                disconnected_duration,
                             )
                             await self._market_data_client.force_reconnect(
                                 reason=f"Inactivo > {max_disconnected_time:.0f}s"
@@ -1196,8 +1306,8 @@ class TradingEngine:
                             and not self._trading_client.is_reconnecting
                         ):
                             logger.critical(
-                                f"💀 TradingClient desconectado por {disconnected_duration:.0f}s "
-                                f"sin tarea activa. Disparando force_reconnect..."
+                                "💀 TradingClient desconectado por %.0fs sin tarea activa. Disparando force_reconnect...",
+                                disconnected_duration,
                             )
                             await self._trading_client.force_reconnect(
                                 reason=f"Inactivo > {max_disconnected_time:.0f}s"
@@ -1211,7 +1321,7 @@ class TradingEngine:
             except asyncio.CancelledError:
                 break
             except Exception as exc:
-                logger.error(f"Error en health check: {exc}", exc_info=True)
+                logger.error("Error en health check: %s", exc, exc_info=True)
 
     async def stop(self) -> None:
         """Detiene el motor y limpia recursos."""
@@ -1226,10 +1336,10 @@ class TradingEngine:
                     await self._optimizer_task
 
             if self._active_trades:
-                logger.info(f"⏳ Esperando {len(self._active_trades)} trades activos...")
+                logger.info("⏳ Esperando %d trades activos...", len(self._active_trades))
                 await asyncio.wait(self._active_trades, timeout=30.0)
 
-            if self._current_round is not None:
+            if self._has_active_round_state():
                 await self._finalize_round("SESSION_STOP")
 
             await self._market_data_client.disconnect()

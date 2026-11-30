@@ -10,7 +10,9 @@ Soporta tres modos de reconexión:
 
 import argparse
 import asyncio
+from datetime import UTC, datetime
 import logging
+from pathlib import Path
 import signal
 import sys
 from typing import Literal
@@ -21,7 +23,11 @@ from derivpy.reconnection import ReconnectionMode
 from config.config import settings
 from core.engine import TradingEngine
 from db.manager import create_manager_from_settings
+from db.round_store import RoundStore
 from db.schema import initialize_database_schema
+from db.trade_store import TradeStore
+from utils.db_round_exporter import DbRoundExporter
+from utils.db_trade_exporter import DbTradeExporter
 from utils.logger import setup_logger
 
 logger = logging.getLogger(__name__)
@@ -82,7 +88,38 @@ def handle_db_command(
         else:
             logger.info("🔄 Esquema actualizado en '%s' conservando todos los datos.", db_name)
 
+def handle_export_command(
+    symbol: str | None = None,
+    fmt: Literal["both", "jsonl", "csv"] = "both",
+    output_dir: str = "exports",
+) -> None:
+    """Exporta rounds y trades almacenados en CouchDB a JSONL y/o CSV."""
+    manager = create_manager_from_settings(settings)
+    round_store = RoundStore(db_name=settings.DB_NAME, manager=manager)
+    trade_store = TradeStore(db_name=settings.DB_NAME, manager=manager)
 
+    filter_symbol = symbol if symbol and symbol != "ALL" else None
+    rounds = round_store.get_all_rounds(symbol=filter_symbol)
+    trades = trade_store.get_all_trades(symbol=filter_symbol)
+
+    out_dir = Path(output_dir)
+    stamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
+    sym_suffix = f"_{filter_symbol}" if filter_symbol else ""
+
+    if fmt in ("both", "jsonl"):
+        r_jsonl = out_dir / f"rounds{sym_suffix}_{stamp}.jsonl"
+        t_jsonl = out_dir / f"trades{sym_suffix}_{stamp}.jsonl"
+        DbRoundExporter.to_jsonl(rounds, r_jsonl)
+        DbTradeExporter.to_jsonl(trades, t_jsonl)
+        logger.info("📄 JSONL exportados: %s (%d rounds) | %s (%d trades)", r_jsonl, len(rounds), t_jsonl, len(trades))
+
+    if fmt in ("both", "csv"):
+        r_csv = out_dir / f"rounds{sym_suffix}_{stamp}.csv"
+        t_csv = out_dir / f"trades{sym_suffix}_{stamp}.csv"
+        DbRoundExporter.to_csv(rounds, r_csv)
+        DbTradeExporter.to_csv(trades, t_csv)
+        logger.info("📊 CSV exportados: %s (%d rounds) | %s (%d trades)", r_csv, len(rounds), t_csv, len(trades))
+        
 async def run_trading(
     symbol: str,
     mode_name: Literal["conservative", "balanced", "aggressive"],
@@ -234,6 +271,24 @@ Ejemplos de uso:
         action="store_true",
         help="Confirma automáticamente acciones destructivas como --reset-db.",
     )
+    parser.add_argument(
+        "--export",
+        action="store_true",
+        help="Exporta rounds y trades desde CouchDB para análisis.",
+    )
+    parser.add_argument(
+        "--export-format",
+        type=str,
+        choices=["both", "jsonl", "csv"],
+        default="both",
+        help="Formato de exportación (por defecto: both).",
+    )
+    parser.add_argument(
+        "--export-dir",
+        type=str,
+        default="exports",
+        help="Carpeta destino de los archivos exportados (por defecto: exports).",
+    )
 
     return parser
 
@@ -259,6 +314,17 @@ def main() -> None:
             return
         except Exception as e:
             logger.critical("Error gestionando base de datos: %s", e, exc_info=True)
+            sys.exit(1)
+    elif args.export:
+        try:
+            handle_export_command(
+                symbol=args.symbol if "-s" in sys.argv or "--symbol" in sys.argv else None,
+                fmt=args.export_format,
+                output_dir=args.export_dir,
+            )
+            return
+        except Exception as e:
+            logger.critical("Error exportando datos de CouchDB: %s", e, exc_info=True)
             sys.exit(1)
 
     if args.trade:

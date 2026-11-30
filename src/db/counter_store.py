@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+import logging
 import time
 from typing import TypeVar
 from pydantic import BaseModel
@@ -7,6 +8,9 @@ from config.config import settings
 from db.manager import CouchDBManager, create_manager_from_settings
 
 ModelT = TypeVar("ModelT", bound=BaseModel)
+
+logger = logging.getLogger(__name__)
+logger.setLevel(logging.WARNING)
 
 
 class CounterDoc(BaseModel):
@@ -42,23 +46,33 @@ class CounterStore:
 
         raise RuntimeError(f"Respuesta inesperada de db.save(): {save_result!r}")
 
-    def _save_model(self, model: ModelT, payload: dict | None = None) -> ModelT:
+    def _save_model(self, model: ModelT, payload: dict | None = None, max_retries: int = 3) -> ModelT:
         if hasattr(model, "updated_at"):
             setattr(model, "updated_at", datetime.now(UTC))
 
-        doc_payload = (
-            payload
-            if payload is not None
-            else model.model_dump(mode="json", by_alias=True, exclude_none=True)
-        )
-        doc_id, rev = self._unpack_save_result(self._db.save(doc_payload))
-
-        if hasattr(model, "id"):
-            setattr(model, "id", doc_id)
-        if hasattr(model, "rev"):
-            setattr(model, "rev", rev)
-
-        return model
+        for attempt in range(max_retries):
+            doc_payload = (
+                payload
+                if payload is not None
+                else model.model_dump(mode="json", by_alias=True, exclude_none=True)
+            )
+            try:
+                doc_id, rev = self._unpack_save_result(self._db.save(doc_payload))
+                if hasattr(model, "id"):
+                    setattr(model, "id", doc_id)
+                if hasattr(model, "rev"):
+                    setattr(model, "rev", rev)
+                return model
+            except Exception as exc:
+                doc_id = doc_payload.get("_id")
+                if "conflict" in str(exc).lower() and doc_id and attempt < max_retries - 1:
+                    latest = self._db.get(str(doc_id))
+                    if latest and "_rev" in latest:
+                        if hasattr(model, "rev"):
+                            setattr(model, "rev", latest["_rev"])
+                        if payload is None:
+                            continue
+                raise
 
     def get_next_id(self, counter_id: str, max_retries: int = 8) -> int:
         if not counter_id:
