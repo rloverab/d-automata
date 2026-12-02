@@ -166,14 +166,15 @@ class TradingEngine:
         self.duration_optimizer = DurationOptimizer(
             strategy=self.strategy,
             filters=self.filters,
-            duration_range=range(1, 11),
-            min_win_rate=0.55,
+            duration_range=range(3, 8),       # Reducido: 1-2 ticks es puro ruido/spread en V10/V100
+            min_win_rate=0.58,                # Breakeven realista con payout del 90% + spread
             max_trades_per_round=self.max_trades,
             payout_pct=self.payout_pct,
-            min_sample_size=5,
-            hysteresis_margin=0.025,
-            evaluate_inversion=self._optimizer_invert_enabled,
-            max_buffer_size=900,
+            min_sample_size=15,               # Mínimo estadístico viable
+            hysteresis_margin=0.15,           # Exige un 15% de mejora real para cambiar
+            evaluate_inversion=False,         # Mantener False para evitar duplicar carga computacional
+            max_buffer_size=1200,             # ~20 minutos de datos, suficiente para detectar régimen
+            spread_ticks=1.0,                 # Simula el costo de entrada/salida de Deriv
         )
 
         self._invert_signal: bool = False
