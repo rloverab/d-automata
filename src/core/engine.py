@@ -23,9 +23,12 @@ from db.manager import create_manager_from_settings
 from db.models import RoundRecord, TradeRecord
 from db.round_store import RoundStore
 from db.trade_store import TradeStore
-from optimizer.duration_optimizer import DurationOptimizer
+from inverter.loss_streak_inverter import LossStreakInverter
+from optimizer.duration_optimizer import DurationOptimizer, OptimizerWeights
 from risk.recovery_matrix_calculator import RecoveryMatrixCalculator, TradeResult
 from strategies.packs_strategy import (
+    ShannonEntropyConfig,
+    ShannonEntropyStrategy,
     VolatilitySqueezeConfig,
     VolatilitySqueezeStrategy,
     ZScoreReversionConfig,
@@ -94,14 +97,25 @@ class TradingEngine:
         self.tick_queue = asyncio.Queue(maxsize=100)
 
         # Estrategia y filtros
-        self.strategy = VolatilitySqueezeStrategy(
-            VolatilitySqueezeConfig(
-                short_atr_window=5,
-                long_atr_window=60,
-                compression_ratio=0.40,
-                squeeze_ticks=4,
-                breakout_multiplier=2.0,
-                default_duration=7,
+        # self.strategy = VolatilitySqueezeStrategy(
+        #     VolatilitySqueezeConfig(
+        #         short_atr_window=5,
+        #         long_atr_window=60,
+        #         compression_ratio=0.40,
+        #         squeeze_ticks=4,
+        #         breakout_multiplier=2.0,
+        #         # default_duration=10,
+        #         default_duration=7,
+        #     )
+        # )
+
+        self.strategy = ShannonEntropyStrategy(
+            ShannonEntropyConfig(
+                window=32,
+                word_length=3,
+                entropy_threshold=2.2,
+                min_conditional_prob=0.67,
+                default_duration=5
             )
         )
 
@@ -109,13 +123,13 @@ class TradingEngine:
         self.duration = self.strategy.config.default_duration
 
         # Gestión de capital
-        self.payout_pct = 90.0
-        self.max_trades = 3
+        self.payout_pct = 90.5
+        self.max_trades = 6
         self.target_wins = 1
         self.min_bet = 0.35
         self.trade_results = deque(maxlen=self.max_trades)
         self.initial_capital: float = 40.0
-        self.round_allocation: float = 10.0
+        self.round_allocation: float = 40.0
         self.remaining_capital: float = 0.0
         self.take_profit: float = 10100.0
         self.stop_loss: float = 9960.0
@@ -149,15 +163,15 @@ class TradingEngine:
         # Cooldown por losses consecutivos
         self._use_cooldown = False
         self._consecutive_losses = 0
-        self._cooldown_threshold = 1
-        self._cooldown_omissions = 1
+        self._cooldown_threshold = 3
+        self._cooldown_omissions = 2
         self._in_cooldown = False
         self._cooldown_signals_omitted = 0
         self._cooldown_until_epoch: Optional[float] = None
         self._seconds_per_tick = 0.0
 
         # Optimizador de duración y polaridad de señal
-        self._optimizer_enabled = True
+        self._optimizer_enabled = False
         self._optimizer_invert_enabled = False
         self._optimizer_interval_seconds = 60
         self._optimizer_task: Optional[asyncio.Task] = None
@@ -171,14 +185,31 @@ class TradingEngine:
             max_trades_per_round=self.max_trades,
             payout_pct=self.payout_pct,
             min_sample_size=15,               # Mínimo estadístico viable
-            hysteresis_margin=0.15,           # Exige un 15% de mejora real para cambiar
-            evaluate_inversion=False,         # Mantener False para evitar duplicar carga computacional
+            hysteresis_margin=0.05,           # Exige un 15% de mejora real para cambiar
+            evaluate_inversion=True, # OG: False,         # Mantener False para evitar duplicar carga computacional
             max_buffer_size=1200,             # ~20 minutos de datos, suficiente para detectar régimen
-            spread_ticks=1.0,                 # Simula el costo de entrada/salida de Deriv
+            spread_ticks=0.0,                 # Simula el costo de entrada/salida de Deriv
+            weights=OptimizerWeights(
+                win_rate=0.45, 
+                profit_factor=0.30, 
+                consecutive_losses=0.15, 
+                sample_size=0.08, 
+                filter_efficiency=0.0
+            )
         )
 
         self._invert_signal: bool = False
-        self._inverted_signal: bool = True
+        self._inverted_signal: bool = False # OG: True
+
+        # Inversión opcional tras racha de N pérdidas consecutivas
+        self._use_streak_inversion: bool = True,
+        self._streak_inversion_threshold: int = 1
+        self._streak_inversion_reset_on_flip: bool = True,
+        self.streak_inverter = LossStreakInverter(
+            enabled=self._use_streak_inversion,
+            loss_threshold=self._streak_inversion_threshold,
+            reset_on_flip=self._streak_inversion_reset_on_flip,
+        )
 
         self.session_start_balance: float = 0.0
 
@@ -769,6 +800,12 @@ class TradingEngine:
 
             self.trade_results.append(result)
             self.remaining_capital += profit
+
+            if not self._optimizer_invert_enabled:
+                self._inverted_signal = self.streak_inverter.record_outcome(
+                    outcome=result,
+                    current_inverted=self._inverted_signal,
+                )
 
             should_activate_cooldown = False
 

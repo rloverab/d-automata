@@ -16,6 +16,7 @@ from derivpy import Tick
 
 from core.models import Signal, TradeRecord
 from filters.base import Filter
+from inverter.loss_streak_inverter import LossStreakInverter
 from risk.recovery_matrix_calculator import RecoveryMatrixCalculator
 from strategies.base import Strategy
 from utils.tick_exporter import TickExporter
@@ -42,7 +43,7 @@ class BacktestingEngine:
         strategy: Strategy,
         filters: List[Filter],
         max_concurrent_trades: int = 1,
-        payout_pct: float = 90.0,
+        payout_pct: float = 90.5,
         initial_capital: float = 100.0,
         round_allocation: float = 15.0,
         take_profit: Optional[float] = None,
@@ -65,6 +66,9 @@ class BacktestingEngine:
         cooldown_threshold: int = 1,
         cooldown_omissions: int = 1,
         max_buffer_size: int = 3600,
+        use_streak_inversion: bool = False,
+        streak_inversion_threshold: int = 4,
+        streak_inversion_reset_on_flip: bool = True,
     ):
         self.strategy: Strategy = strategy
         self.filters = filters
@@ -167,6 +171,13 @@ class BacktestingEngine:
         # Inversión de señal
         self._invert_signal: bool = invert_signal
         self._inverted_signal: bool = inverted_signal
+
+        # Inversión opcional tras racha de N pérdidas consecutivas
+        self.streak_inverter = LossStreakInverter(
+            enabled=use_streak_inversion,
+            loss_threshold=streak_inversion_threshold,
+            reset_on_flip=streak_inversion_reset_on_flip,
+        )
 
     async def load_ticks(self, symbol: str, count: int = 5000):
         """Carga histórico usando MarketDataClient."""
@@ -321,6 +332,7 @@ class BacktestingEngine:
             raise ValueError("Buffer de ticks insuficiente para backtest")
 
         self._stop_requested = False
+        self.streak_inverter.reset_state()
 
         # Iniciar primera ronda
         if not self._initialize_new_round():
@@ -470,6 +482,11 @@ class BacktestingEngine:
                 result_str = "win" if is_win else "loss"
                 self.round_trade_results.append(result_str)
 
+                self._inverted_signal = self.streak_inverter.record_outcome(
+                    outcome=result_str,
+                    current_inverted=self._inverted_signal,
+                )
+
                 # Actualizar racha de pérdidas para cooldown
                 should_activate_cooldown = False
                 if self._use_cooldown:
@@ -600,6 +617,7 @@ class BacktestingEngine:
                 "omitted_cooldown": self.signals_omitted_cooldown,
                 "skipped_concurrency": self.signals_skipped_concurrency,
                 "skipped_capital": self.signals_skipped_capital,
+                "streak_inversion_flips": self.streak_inverter.total_flips,
             },
             "round_metrics": {
                 "total_rounds": total_rounds,
@@ -646,23 +664,44 @@ async def main():
     #     )
     # )
 
-    from strategies.packs_strategy import VolatilitySqueezeStrategy, VolatilitySqueezeConfig
+    # from strategies.packs_strategy import VolatilitySqueezeStrategy, VolatilitySqueezeConfig
 
-    strategy = VolatilitySqueezeStrategy(VolatilitySqueezeConfig(
-        short_atr_window=5,
-        long_atr_window=45,
-        compression_ratio=0.45,
-        squeeze_ticks=5,
-        breakout_multiplier=1.8,
-        default_duration=8
-    ))
+    # strategy = VolatilitySqueezeStrategy(VolatilitySqueezeConfig(
+    #     # short_atr_window=5,
+    #     # long_atr_window=45,
+    #     # compression_ratio=0.45,
+    #     # squeeze_ticks=5,
+    #     # breakout_multiplier=1.8,
+    #     # default_duration=8
+    #     short_atr_window=5,
+    #     long_atr_window=60,
+    #     compression_ratio=0.40,
+    #     squeeze_ticks=4,
+    #     breakout_multiplier=2.0,
+    #     default_duration=7,
+    # ))
+
+    from strategies.packs_strategy import ShannonEntropyStrategy, ShannonEntropyConfig
+
+    strategy = ShannonEntropyStrategy(
+        ShannonEntropyConfig(
+
+        )
+    )
+
+    # from strategies.packs_strategy import TickImbalanceStrategy, TickImbalanceConfig
+
+    # strategy = TickImbalanceStrategy(
+    #     TickImbalanceConfig()
+    # )
 
     filters = []
     symbol = "1HZ10V"
     run_tag = datetime.now().strftime("%Y%m%d_%H%M%S")
     out_dir = Path("exports") / f"{symbol}_{run_tag}"
 
-    durations_to_test = list(range(1, 11))
+    # durations_to_test = list(range(1, 11))
+    durations_to_test = [10]
     ticks: list[Tick] = []
 
     for duration in durations_to_test:
@@ -670,10 +709,10 @@ async def main():
             strategy=strategy,
             filters=filters,
             max_concurrent_trades=1,
-            payout_pct=90.0,
+            payout_pct=90.5,
             initial_capital=40.0,
-            round_allocation=10.0,
-            take_profit=100.0,
+            round_allocation=40.0,
+            take_profit=1000.0,
             stop_loss=0.0,
             max_trades=3,
             target_wins=1,
@@ -682,12 +721,15 @@ async def main():
             fixed_stake_amount=1.0,
             duration=duration,
             invert_signal=False,
-            inverted_signal=False,
-            max_buffer_size=1800
+            inverted_signal=True,
+            max_buffer_size=1200,
+            use_streak_inversion=True,
+            streak_inversion_threshold=5,
+            streak_inversion_reset_on_flip=True
         )
 
         if len(ticks) == 0:
-            await engine.load_ticks(symbol, 50000)
+            await engine.load_ticks(symbol, 90000)
             ticks = engine.ticks_buffer
             TickExporter.to_jsonl(ticks, out_dir / f"ticks_{symbol}.jsonl")
             TickExporter.to_csv(ticks, out_dir / f"ticks_{symbol}.csv")

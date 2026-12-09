@@ -118,6 +118,7 @@ class VolatilitySqueezeStrategy(Strategy):
         data: list[Candle | Tick],
         duration: int = 7,
         duration_unit: Literal["d", "m", "s", "h", "t"] = "t",
+        inverted_signal: bool = False,
         **kwargs: Any,
     ) -> Signal | None:
         if duration_unit != "t":
@@ -152,9 +153,9 @@ class VolatilitySqueezeStrategy(Strategy):
 
         direction: Literal["CALL", "PUT"] | None = None
         if current_quote > box_high and current_delta > (self.config.breakout_multiplier * atr_long):
-            direction = "CALL"
+            direction = "CALL" if not inverted_signal else "PUT"
         elif current_quote < box_low and current_delta < -(self.config.breakout_multiplier * atr_long):
-            direction = "PUT"
+            direction = "PUT" if not inverted_signal else "CALL"
 
         if not direction:
             return None
@@ -270,7 +271,7 @@ class ShannonEntropyConfig(BaseModel):
         le=1.0,
         description="Probabilidad mínima del siguiente bit dado el prefijo actual",
     )
-    default_duration: int = Field(default=3, ge=1, le=5)
+    default_duration: int = Field(default=3, ge=1, le=10)
 
 
 class ShannonEntropyStrategy(Strategy):
@@ -282,6 +283,7 @@ class ShannonEntropyStrategy(Strategy):
         data: list[Candle | Tick],
         duration: int = 3,
         duration_unit: Literal["d", "m", "s", "h", "t"] = "t",
+        inverted_signal: bool = False,
         **kwargs: Any,
     ) -> Signal | None:
         if duration_unit != "t":
@@ -331,16 +333,16 @@ class ShannonEntropyStrategy(Strategy):
         win_prob = 0.0
 
         if prob_up >= self.config.min_conditional_prob:
-            direction = "CALL"
+            direction = "CALL" if not inverted_signal else "PUT"
             win_prob = prob_up
         elif prob_down >= self.config.min_conditional_prob:
-            direction = "PUT"
+            direction = "PUT" if not inverted_signal else "CALL"
             win_prob = prob_down
 
         if not direction:
             return None
 
-        target_duration = duration if 1 <= duration <= 5 else self.config.default_duration
+        target_duration = duration if 1 <= duration <= 10 else self.config.default_duration
 
         return Signal(
             data=data[-min_required:],

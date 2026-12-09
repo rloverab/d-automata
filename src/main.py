@@ -300,8 +300,10 @@ def parse_arguments() -> argparse.Namespace:
 def main() -> None:
     args = parse_arguments()
 
-    log_level = logging.DEBUG if args.verbose else logging.INFO
-    setup_logger(log_level=log_level)
+    # log_level = logging.DEBUG if args.verbose else logging.INFO
+    # setup_logger(log_level=log_level)
+    file_level = logging.DEBUG if args.verbose else logging.INFO
+    setup_logger(log_level=logging.INFO, file_level=file_level)
 
     if args.reset_db or args.init_db or args.update_schema:
         try:
