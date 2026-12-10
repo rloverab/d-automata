@@ -36,6 +36,8 @@ class _ConsoleOpsFilter(logging.Filter):
         "Stop Loss",
         "Early Exit",
         "Trailing Stop",
+        "reconex",   # cubre "reconexión", "reconectando", etc.
+        "Reconex",   # cubre "Reconexión exitosa"
     )
 
     def filter(self, record: logging.LogRecord) -> bool:
@@ -46,6 +48,33 @@ class _ConsoleOpsFilter(logging.Filter):
             return any(tok in msg for tok in self.OPS_TOKENS)
         return False
 
+class _ConsoleFormatter(logging.Formatter):
+    """Formatter de consola: una línea por evento, sin traceback.
+
+    logging.Formatter siempre anexa exc_info/stack_info al mensaje.
+    Aquí se suprimen SOLO durante el formateo de consola y se restauran
+    en finally, de modo que el RotatingFileHandler reciba el record intacto
+    (trazabilidad completa para auditoría).
+    """
+
+    def __init__(self, fmt=None, datefmt=None, max_msg: int = 200):
+        super().__init__(fmt, datefmt)
+        self.max_msg = max_msg  # 0 = sin truncado
+
+    def format(self, record: logging.LogRecord) -> str:
+        saved_exc = (record.exc_info, record.exc_text, record.stack_info)
+        saved_msg, saved_args = record.msg, record.args
+        record.exc_info = record.exc_text = record.stack_info = None
+        try:
+            if self.max_msg:
+                msg = record.getMessage()
+                if len(msg) > self.max_msg:
+                    record.msg = msg[: self.max_msg].rstrip() + " …[detalle completo en logs/bot_execution.log]"
+                    record.args = ()
+            return super().format(record)
+        finally:
+            record.msg, record.args = saved_msg, saved_args
+            record.exc_info, record.exc_text, record.stack_info = saved_exc
 
 def setup_logger(
     log_level: int = logging.INFO,
@@ -74,7 +103,7 @@ def setup_logger(
     # 1. Consola: eventos operativos clave + advertencias/errores
     console_handler = logging.StreamHandler(sys.stdout)
     console_handler.setLevel(log_level)
-    console_handler.setFormatter(formatter)
+    console_handler.setFormatter(_ConsoleFormatter(log_format, max_msg=0))
     console_handler.addFilter(_ConsoleOpsFilter())
     console_handler.addFilter(noise_filter)
     root_logger.addHandler(console_handler)
