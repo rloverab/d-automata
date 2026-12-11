@@ -21,7 +21,7 @@ dependencies = [
     "numpy>=2.5.4",
     "pyyaml>=6.0.3",
     "jsmin>=3.0.1",
-    "couchdb3>=3.5.0"
+    "couchdb3>=3.5.0",
     "derivpy@git+https://github.com/rloverab/derivpy.git@develop"
     # "CouchDB>=1.2", # O la librería que uses para CouchDB
     # "derivpy",    # Tu librería local o empaquetada

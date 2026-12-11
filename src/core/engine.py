@@ -52,6 +52,8 @@ class TradingEngine:
             force_history_reload_after=3,
             zombie_timeout=180.0,
             health_check_interval=30.0,
+            session_max_age=3300.0,   # ← nuevo: rotar a los 55 min
+            rotation_jitter=60.0,     # ← nuevo: desincroniza MD y Trading
         )
 
         trading_config = ReconnectionConfig(
@@ -60,6 +62,8 @@ class TradingEngine:
             force_history_reload_after=3,
             zombie_timeout=300.0,
             health_check_interval=30.0,
+            session_max_age=3300.0,   # ← nuevo
+            rotation_jitter=60.0,     # ← nuevo
         )
 
         self._is_running = False
@@ -115,7 +119,7 @@ class TradingEngine:
                 word_length=3,
                 entropy_threshold=2.2,
                 min_conditional_prob=0.67,
-                default_duration=5
+                default_duration=6
             )
         )
 
@@ -124,14 +128,14 @@ class TradingEngine:
 
         # Gestión de capital
         self.payout_pct = 90.5
-        self.max_trades = 6
+        self.max_trades = 2
         self.target_wins = 1
         self.min_bet = 0.35
         self.trade_results = deque(maxlen=self.max_trades)
         self.initial_capital: float = 40.0
-        self.round_allocation: float = 40.0
+        self.round_allocation: float = 10.0
         self.remaining_capital: float = 0.0
-        self.take_profit: float = 10100.0
+        self.take_profit: float = 10080.0
         self.stop_loss: float = 9960.0
 
         self.use_early_exit = False
@@ -199,10 +203,10 @@ class TradingEngine:
         )
 
         self._invert_signal: bool = False
-        self._inverted_signal: bool = False # OG: True
+        self._inverted_signal: bool = True # OG: True
 
         # Inversión opcional tras racha de N pérdidas consecutivas
-        self._use_streak_inversion: bool = True,
+        self._use_streak_inversion: bool = False,
         self._streak_inversion_threshold: int = 1
         self._streak_inversion_reset_on_flip: bool = True,
         self.streak_inverter = LossStreakInverter(
@@ -227,14 +231,14 @@ class TradingEngine:
             """Manejador centralizado de eventos de conexión."""
             try:
                 if event == ReconnectionEvent.REQUIRES_HISTORY_RELOAD:
-                    logger.debug("🔄 %s: Recarga de histórico requerida", client_name)
+                    logger.info("🔄 %s: Recarga de histórico requerida", client_name)
                     if client_name == "MarketDataClient":
                         await self._load_initial_ticks()
                         self._last_tick_received = asyncio.get_running_loop().time()
                     return True
 
                 elif event == ReconnectionEvent.HEALTH_CHECK_PASSED:
-                    logger.debug("✅ %s: Recuperación completa", client_name)
+                    logger.info("✅ %s: Recuperación completa", client_name)
                     if client_name == "MarketDataClient":
                         self._last_tick_received = asyncio.get_running_loop().time()
                     return True
@@ -702,6 +706,11 @@ class TradingEngine:
         return True
 
     async def _execute_trade(self, signal: Signal, bet) -> None:
+        """Wrapper: marca el cliente como ocupado para que la rotación espere al trade."""
+        async with self._trading_client.trading_section():
+            await self._execute_trade_inner(signal, bet)
+
+    async def _execute_trade_inner(self, signal: Signal, bet) -> None:
         """Ejecuta un trade delegando la reconexión al gestor único de TradingClient."""
         try:
             logger.info(

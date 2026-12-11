@@ -685,7 +685,11 @@ async def main():
 
     strategy = ShannonEntropyStrategy(
         ShannonEntropyConfig(
-
+            window=32,
+            word_length=3,
+            entropy_threshold=2.2,
+            min_conditional_prob=0.67,
+            default_duration=5
         )
     )
 
@@ -700,8 +704,8 @@ async def main():
     run_tag = datetime.now().strftime("%Y%m%d_%H%M%S")
     out_dir = Path("exports") / f"{symbol}_{run_tag}"
 
-    # durations_to_test = list(range(1, 11))
-    durations_to_test = [10]
+    durations_to_test = list(range(1, 11))
+    # durations_to_test = [10]
     ticks: list[Tick] = []
 
     for duration in durations_to_test:
@@ -711,10 +715,10 @@ async def main():
             max_concurrent_trades=1,
             payout_pct=90.5,
             initial_capital=40.0,
-            round_allocation=40.0,
-            take_profit=1000.0,
+            round_allocation=10.0,
+            take_profit=80.0,
             stop_loss=0.0,
-            max_trades=3,
+            max_trades=2,
             target_wins=1,
             min_bet=0.35,
             use_fixed_stake=False,
@@ -723,8 +727,8 @@ async def main():
             invert_signal=False,
             inverted_signal=True,
             max_buffer_size=1200,
-            use_streak_inversion=True,
-            streak_inversion_threshold=5,
+            use_streak_inversion=False,
+            streak_inversion_threshold=1,
             streak_inversion_reset_on_flip=True
         )
 
