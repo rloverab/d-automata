@@ -135,7 +135,7 @@ class TradingEngine:
         self.initial_capital: float = 40.0
         self.round_allocation: float = 10.0
         self.remaining_capital: float = 0.0
-        self.take_profit: float = 10080.0
+        self.take_profit: float = 10040.0
         self.stop_loss: float = 9960.0
 
         self.use_early_exit = False
@@ -206,9 +206,9 @@ class TradingEngine:
         self._inverted_signal: bool = True # OG: True
 
         # Inversión opcional tras racha de N pérdidas consecutivas
-        self._use_streak_inversion: bool = False,
+        self._use_streak_inversion: bool = False
         self._streak_inversion_threshold: int = 1
-        self._streak_inversion_reset_on_flip: bool = True,
+        self._streak_inversion_reset_on_flip: bool = True
         self.streak_inverter = LossStreakInverter(
             enabled=self._use_streak_inversion,
             loss_threshold=self._streak_inversion_threshold,
