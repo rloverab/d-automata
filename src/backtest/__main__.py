@@ -14,13 +14,11 @@ from backtest.engine import BacktestEngine
 from backtest.runner import export_run, run_sweep
 
 
-def _strategy_factory(name: str):
-    from strategies.packs_strategy import (
-        ShannonEntropyConfig, ShannonEntropyStrategy,
-        ZScoreReversionConfig, ZScoreReversionStrategy,
-        VolatilitySqueezeConfig, VolatilitySqueezeStrategy,
-        TickImbalanceConfig, TickImbalanceStrategy,
-    )
+def _strategy_factory(name: str):    
+    from strategies.shannon_entropy_strategy import ShannonEntropyConfig, ShannonEntropyStrategy
+    from strategies.tick_imbalance_strategy import TickImbalanceConfig, TickImbalanceStrategy
+    from strategies.volatility_squeeze_strategy import VolatilitySqueezeConfig, VolatilitySqueezeStrategy
+    from strategies.z_score_reversion_strategy import ZScoreReversionConfig, ZScoreReversionStrategy
     registry = {
         "shannon": lambda: ShannonEntropyStrategy(ShannonEntropyConfig(
             window=32, word_length=3, entropy_threshold=2.2,

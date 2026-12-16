@@ -26,14 +26,7 @@ from db.trade_store import TradeStore
 from inverter.loss_streak_inverter import LossStreakInverter
 from optimizer.duration_optimizer import DurationOptimizer, OptimizerWeights
 from risk.recovery_matrix_calculator import RecoveryMatrixCalculator, TradeResult
-from strategies.packs_strategy import (
-    ShannonEntropyConfig,
-    ShannonEntropyStrategy,
-    VolatilitySqueezeConfig,
-    VolatilitySqueezeStrategy,
-    ZScoreReversionConfig,
-    ZScoreReversionStrategy,
-)
+from strategies.shannon_entropy_strategy import ShannonEntropyConfig, ShannonEntropyStrategy
 
 logger = logging.getLogger(__name__)
 
