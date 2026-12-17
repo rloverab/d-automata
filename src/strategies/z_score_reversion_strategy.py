@@ -13,7 +13,7 @@ from strategies.base import Strategy
 
 
 class ZScoreReversionConfig(BaseModel):
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     short_window: int = Field(default=5, ge=3, description="Ventana de impulso reciente")
     long_window: int = Field(default=50, ge=20, description="Ventana base de volatilidad")

@@ -5,9 +5,47 @@ from typing import Any
 
 import numpy as np
 from derivpy import Tick
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from core.models import Signal
 from strategies.base import Strategy
+
+
+class MarkovRegimeConfig(BaseModel):
+    """Parámetros de MarkovRegimeStrategy.
+
+    Los campos reestimate_* controlan la reestimación de P. En backtest,
+    reestimate_every_seconds debe ser 0.0 (el reloj de pared rompe el
+    determinismo); usa solo el contador de ticks.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    estimated_window: int = Field(default=2000, ge=100, description="Buffer mínimo antes de emitir señales")
+    feature_window: int = Field(default=15, ge=5, le=200, description="Ventana de clasificación del estado")
+    target_horizon: int = Field(default=10, ge=1, le=50, description="Horizonte base de la matriz P")
+    prob_threshold: float = Field(default=0.50, gt=0.11, lt=1.0, description="Prob. direccional agregada mínima")
+    direction_margin: float = Field(default=0.03, ge=0.0, lt=1.0, description="Ventaja mínima P_UP vs P_DOWN")
+    min_row_samples: int = Field(default=30, ge=1, description="Transiciones mínimas en la fila actual")
+    use_momentum_filter: bool = Field(default=True)
+    include_full_buffer_in_signal: bool = Field(default=False)
+    execution_delay: int = Field(default=0, ge=0, le=5, description="Ticks de latencia señal→ejecución a compensar")
+    max_horizon: int = Field(default=50, ge=1, le=100, description="Duración máxima aceptada (antes: kwargs muerto)")
+    min_fit_ticks: int = Field(default=500, ge=50)
+    reestimate_every_ticks: int = Field(default=10, ge=0, description="0 = desactivar vía ticks")
+    reestimate_every_seconds: float = Field(default=0.0, ge=0.0, description="0 = desactivar vía reloj (obligatorio en backtest)")
+    laplace_alpha: float = Field(default=1.0, gt=0.0, description="Suavizado de Laplace de la matriz")
+    low_vol_threshold: float = Field(default=0.00015, gt=0.0)
+    med_vol_threshold: float = Field(default=0.0004, gt=0.0)
+    default_duration: int = Field(default=10, ge=1, le=10)
+
+    @model_validator(mode="after")
+    def _validate(self) -> "MarkovRegimeConfig":
+        if self.med_vol_threshold <= self.low_vol_threshold:
+            raise ValueError("med_vol_threshold debe ser > low_vol_threshold")
+        if self.reestimate_every_ticks == 0 and self.reestimate_every_seconds == 0.0:
+            raise ValueError("Ambas vías de reestimación desactivadas")
+        return self
 
 
 class MarkovRegimeStrategy(Strategy):
@@ -45,73 +83,24 @@ class MarkovRegimeStrategy(Strategy):
         "DOWN_HIGH",
     )
 
-    def __init__(
-        self,
-        estimated_window: int = 2000,
-        feature_window: int = 15,
-        target_horizon: int = 10,
-        prob_threshold: float = 0.50,
-        direction_margin: float = 0.03,
-        min_row_samples: int = 30,
-        use_momentum_filter: bool = True,
-        include_full_buffer_in_signal: bool = False,
-        execution_delay: int = 0,  # ← NUEVO PARÁMETRO
-    ):
-        """
-        Parámetros principales:
-
-        estimated_window:
-            Cantidad mínima de ticks que debe tener el buffer antes de
-            emitir señales.
-
-        feature_window:
-            Ventana usada para calcular el estado actual:
-            dirección, volatilidad y momentum.
-
-        target_horizon:
-            Horizonte inicial en ticks para estimar la matriz.
-            Si get_signal recibe duration=10, se usa horizon=10.
-
-        prob_threshold:
-            Probabilidad direccional mínima para emitir señal.
-
-        direction_margin:
-            Ventaja mínima que debe tener UP sobre DOWN, o viceversa.
-            Evita operar cuando P_UP y P_DOWN están demasiado parecidos.
-
-        min_row_samples:
-            Mínimo de transiciones históricas necesarias para confiar
-            en la fila correspondiente al estado actual.
-
-        use_momentum_filter:
-            Si True, exige que el momentum acompañe la dirección.
-
-        include_full_buffer_in_signal:
-            Si True, Signal.data contiene el buffer completo.
-            Si False, Signal.data contiene solo una ventana reciente.
-
-        execution_delay:
-            Ticks de desfase esperados entre la generación de la señal y
-            la ejecución real de la orden. Compensa el slippage temporal.
-
-            - 0 (por defecto): comportamiento clásico, predice a T+duration.
-            - 1: predice a T+duration+1, compensando 1 tick de latencia.
-            - 2+: para latencias mayores o feeds de alta frecuencia.
-
-            El horizonte efectivo usado por la matriz será:
-                effective_horizon = duration + execution_delay
-        """
-
-        self.estimated_window = estimated_window
-        self.feature_window = feature_window
-        self.target_horizon = target_horizon
-
-        self.prob_threshold = prob_threshold
-        self.direction_margin = direction_margin
-        self.min_row_samples = min_row_samples
-        self.use_momentum_filter = use_momentum_filter
-        self.include_full_buffer_in_signal = include_full_buffer_in_signal
-        self.execution_delay = int(execution_delay)
+    def __init__(self, config: MarkovRegimeConfig | None = None) -> None:
+        self.config = config or MarkovRegimeConfig()
+        c = self.config
+        self.estimated_window = c.estimated_window
+        self.feature_window = c.feature_window
+        self.target_horizon = c.target_horizon
+        self.prob_threshold = c.prob_threshold
+        self.direction_margin = c.direction_margin
+        self.min_row_samples = c.min_row_samples
+        self.use_momentum_filter = c.use_momentum_filter
+        self.include_full_buffer_in_signal = c.include_full_buffer_in_signal
+        self.execution_delay = c.execution_delay
+        self._min_fit_ticks = c.min_fit_ticks
+        self._reestimate_every_ticks = c.reestimate_every_ticks
+        self._reestimate_every_seconds = c.reestimate_every_seconds
+        self._laplace_alpha = c.laplace_alpha
+        self._low_vol_threshold = c.low_vol_threshold
+        self._med_vol_threshold = c.med_vol_threshold
 
         # Estados y mapeos.
         self.states = list(self.STATES)
@@ -394,7 +383,14 @@ class MarkovRegimeStrategy(Strategy):
     # Señal
     # ------------------------------------------------------------------
 
-    def get_signal(self, data, duration: int = 10, duration_unit: str = "t", **kwargs):
+    def get_signal(
+        self, 
+        data, 
+        duration: int = 10, 
+        duration_unit: str = "t", 
+        inverted_signal: bool = False,
+        **kwargs
+    ):
         """
         Genera una señal CALL, PUT o None.
 
@@ -411,14 +407,15 @@ class MarkovRegimeStrategy(Strategy):
         """
 
         if duration_unit != "t":
-            raise NotImplementedError(
-                "Esta versión está preparada para duración en ticks. "
-                "Si necesitas segundos o minutos, debes convertirlos a ticks."
-            )
+            return None
 
         horizon = int(duration)
 
         if horizon <= 0:
+            return None
+
+        max_allowed_horizon = self.config.max_horizon
+        if horizon > max_allowed_horizon:
             return None
 
         # NUEVO: límite máximo de duración aceptada (ajustable por instrumento)
@@ -490,6 +487,9 @@ class MarkovRegimeStrategy(Strategy):
 
         if direction is None:
             return None
+
+        if inverted_signal:
+            direction = "PUT" if direction == "CALL" else "CALL"
 
         most_probable_next_state = self.states[int(np.argmax(probs))]
 

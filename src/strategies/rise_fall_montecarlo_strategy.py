@@ -1,111 +1,104 @@
+"""Rise/Fall por Montecarlo empírico sobre la distribución de diffs recientes."""
 from collections import deque
 import logging
+from typing import Any, Literal
 
 import numpy as np
-from typing import Any, Literal
-from derivpy import Tick, Candle
-from config.strategies_config import RiseFallMontecarloParams
+from derivpy import Candle, Tick
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
 from core.models import Signal
 from strategies.base import Strategy
 
 logger = logging.getLogger(__name__)
 
+
+class RiseFallMontecarloConfig(BaseModel):
+    """Parámetros de RiseFallMontecarloStrategy.
+
+    Attributes:
+        rng_seed: Semilla del generador. Fíjala en backtest para reproducibilidad;
+            None en vivo para estocasticidad real. Es el ÚNICO parámetro que
+            debería diferir sistemáticamente entre entornos.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    window_size: int = Field(default=2000, ge=50, description="Ticks usados para la distribución empírica")
+    simulations: int = Field(default=10000, ge=100, le=100000, description="Caminos simulados por evaluación")
+    threshold: float = Field(default=0.51, gt=0.5, lt=1.0, description="Probabilidad direccional mínima")
+    min_data_points: int = Field(default=100, ge=10)
+    default_duration: int = Field(default=5, ge=1, le=10)
+    rng_seed: int | None = Field(default=None, description="Semilla reproducible (backtest); None en vivo")
+
+    @model_validator(mode="after")
+    def _validate_sizes(self) -> "RiseFallMontecarloConfig":
+        if self.min_data_points > self.window_size:
+            raise ValueError("min_data_points no puede exceder window_size")
+        return self
+
+
 class RiseFallMontecarloStrategy(Strategy):
+    """Modela la suma de los próximos `duration` diffs remuestreando los diffs
+    observados (bootstrap i.i.d.) y opera si P(rise) o P(fall) supera el umbral.
+
+    Advertencia cuantitativa: el remuestreo i.i.d. asume diffs independientes;
+    con N caminos, el error estándar de la probabilidad es ~sqrt(p(1-p)/N)
+    (≈0.005 con 10k). Umbrales cercanos a 0.5 operan mayormente ruido.
     """
-    Estrategia Rise/Fall basada en Montecarlo Empírico.
-    Modela la distribución de los cambios (diffs) de los últimos N ticks 
-    para predecir la suma de los cambios en los próximos 'duration' ticks.
-    """
-        
-    def __init__(self, params: RiseFallMontecarloParams):
-        self.window_size = params.window_size
-        self.simulations = params.simulations
-        self.threshold = params.threshold
-        self.min_data_points = params.min_data_points
+
+    def __init__(self, config: RiseFallMontecarloConfig | None = None) -> None:
+        self.config = config or RiseFallMontecarloConfig()
+        self._rng = np.random.default_rng(self.config.rng_seed)
 
     def get_signal(
         self,
         data: list[Candle | Tick],
         duration: int = 5,
         duration_unit: Literal["d", "m", "s", "h", "t"] = "t",
-        **kwargs: Any
+        inverted_signal: bool = False,
+        **kwargs: Any,
     ) -> Signal | None:
-        
-        # 1. Validación de contrato (esta estrategia es exclusiva para ticks)
+        """Signal si la probabilidad direccional simulada supera el umbral."""
         if duration_unit != "t":
-            raise ValueError("Esta estrategia está diseñada exclusivamente para duración en ticks ('t').")
-            
-        if len(data) < self.min_data_points:
-            logger.debug(f"📉 Datos insuficientes: {len(data)} < {self.min_data_points}")
-            return None  # Datos insuficientes para inferir una distribución
+            return None
+        if len(data) < self.config.min_data_points or not isinstance(data[-1], Tick):
+            return None
 
-        # 2. Extracción de la ventana de datos (últimos N ticks)
-        # Asumimos que la lista 'data' viene ordenada cronológicamente por el motor
-        # window_data = data[-self.window_size:] if len(data) >= self.window_size else data
-        window_data = list(deque(data, maxlen=self.window_size))
-        
-        # Filtramos solo Ticks (por seguridad de tipos, aunque el stream sea homogéneo)
+        target_duration = duration if 1 <= duration <= 10 else self.config.default_duration
+        window_data = list(deque(data, maxlen=self.config.window_size))
         ticks = [d for d in window_data if isinstance(d, Tick)]
-        if len(ticks) < self.min_data_points:
-            logger.debug(f"📉 Ticks insuficientes: {len(ticks)} < {self.min_data_points}")
+        if len(ticks) < self.config.min_data_points:
             return None
 
-        # 3. Cálculo de retornos (diferencias de precio tick a tick)
-        prices = np.array([t.quote for t in ticks])
-        diffs = np.diff(prices)  
-        
-        # Filtro de mercado "muerto" (desviación estándar cero)
+        prices = np.array([t.quote for t in ticks], dtype=np.float64)
+        diffs = np.diff(prices)
         if np.std(diffs) == 0:
-            logger.debug(f"📉 Volatilidad cero: std={np.std(diffs)}")
             return None
 
-        # 4. Simulación de Montecarlo Empírico (Vectorizado)
-        # Extraemos 'duration' cambios, 'simulations' veces con reemplazo.
-        # Esto construye 10,000 caminos posibles de 'duration' ticks hacia adelante.
-        # Nota: En producción, evita fijar la seed (np.random.seed) para garantizar 
-        # la estocasticidad real en cada evaluación del motor.
-        samples = np.random.choice(diffs, size=(self.simulations, duration), replace=True)
+        samples = self._rng.choice(diffs, size=(self.config.simulations, target_duration), replace=True)
         future_paths = np.sum(samples, axis=1)
-        
-        # 5. Cálculo de Probabilidades de Dirección
-        prob_rise = np.mean(future_paths > 0)
-        prob_fall = np.mean(future_paths < 0)
+        prob_rise = float(np.mean(future_paths > 0))
+        prob_fall = float(np.mean(future_paths < 0))
 
-        # 🔍 LOG DE DIAGNÓSTICO CRÍTICO
-        logger.debug(
-            f"🎲 Montecarlo -> prob_rise: {prob_rise:.3f} | "
-            f"prob_fall: {prob_fall:.3f} | threshold: {self.threshold} | "
-            f"std_dev: {np.std(diffs):.6f}"
-        )
-        
-        # 6. Evaluación contra el Umbral (Threshold)
-        direction = None
-        if prob_rise >= self.threshold:
+        direction: Literal["CALL", "PUT"] | None = None
+        if prob_rise >= self.config.threshold:
             direction = "CALL"
-            # direction = "PUT"
-        elif prob_fall >= self.threshold:
+        elif prob_fall >= self.config.threshold:
             direction = "PUT"
-            # direction = "CALL"
-            
-        # 7. Emisión de la Señal
-        if direction:
-            return Signal(
-                data=window_data,
-                direction=direction,
-                duration=duration,
-                duration_unit="t",
-                extras={
-                    "prob_rise": float(prob_rise),
-                    "prob_fall": float(prob_fall),
-                    "model": "EmpiricalMontecarlo",
-                    "window_size": len(ticks),
-                    "std_dev": float(np.std(diffs))
-                }
-            )
 
-        # Log cuando NO hay señal
-        logger.debug(
-            f"❌ Sin señal: prob_rise={prob_rise:.3f} < {self.threshold} | "
-            f"prob_fall={prob_fall:.3f} < {self.threshold}"
+        if direction is None:
+            return None
+        if inverted_signal:
+            direction = "PUT" if direction == "CALL" else "CALL"
+
+        return Signal(
+            data=window_data, direction=direction, duration=target_duration, duration_unit="t",
+            extras={
+                "strategy": "RiseFallMontecarlo",
+                "prob_rise": prob_rise,
+                "prob_fall": prob_fall,
+                "window_size": len(ticks),
+                "rng_seed": self.config.rng_seed,
+            },
         )
-        return None

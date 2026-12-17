@@ -1,78 +1,79 @@
-from typing import Literal
+"""Continuación tras pullback de 1 tick (patrón N+1)."""
+from typing import Any, Literal
 
+import numpy as np
 from derivpy import Candle, Tick
+from pydantic import BaseModel, ConfigDict, Field
 
 from core.models import Signal
 from strategies.base import Strategy
 
 
-class MomentumPullbackFive(Strategy):
-    """
-    Estrategia de continuación tras pullback de 1 tick.
-    
-    Patrón: 5 ticks alcistas + 1 bajista → CALL
-            5 ticks bajistas + 1 alcista → PUT
-    
-    La señal se genera en el tick siguiente (desfase de ejecución).
-    Duración: 1 tick (entrada en k+7, salida en k+8).
+class MomentumPullbackFiveConfig(BaseModel):
+    """Parámetros de MomentumPullbackFiveStrategy."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    momentum_ticks: int = Field(
+        default=5, ge=2, le=10,
+        description="Ticks consecutivos del impulso; el patrón usa momentum_ticks + 2 precios",
+    )
+    default_duration: int = Field(default=1, ge=1, le=10)
+
+
+class MomentumPullbackFiveStrategy(Strategy):
+    """N ticks alcistas + 1 bajista → CALL; N bajistas + 1 alcista → PUT.
+
+    Continuación pura (sin decisión adaptativa). Señal en el tick de cierre
+    del patrón; el motor ejecuta con su desfase habitual (T+1).
     """
 
-    PATTERN_LENGTH = 7
+    def __init__(self, config: MomentumPullbackFiveConfig | None = None) -> None:
+        self.config = config or MomentumPullbackFiveConfig()
 
     def get_signal(
         self,
         data: list[Candle | Tick],
         duration: int = 1,
         duration_unit: Literal["d", "m", "s", "h", "t"] = "t",
-        **kwargs,
+        inverted_signal: bool = False,
+        **kwargs: Any,
     ) -> Signal | None:
-        if len(data) < self.PATTERN_LENGTH:
+        """Devuelve Signal si hay patrón de continuación válido; None si no."""
+        if duration_unit != "t":
             return None
 
-        # Tomar los últimos 7 ticks
-        full_ticks = list(data)
-        ticks = full_ticks[-self.PATTERN_LENGTH:]
-        prices = [t.quote for t in ticks]
+        n = self.config.momentum_ticks
+        window = n + 2
+        if len(data) < window or not isinstance(data[-1], Tick):
+            return None
 
-        # Calcular direcciones
-        directions = []
-        for i in range(1, len(prices)):
-            if prices[i] > prices[i - 1]:
-                directions.append(1)
-            elif prices[i] < prices[i - 1]:
-                directions.append(-1)
-            else:
-                directions.append(0)
+        ticks = data[-window:]
+        prices = np.array([t.quote for t in ticks], dtype=np.float64)
+        directions = np.sign(np.diff(prices)).astype(int)
 
-        first_five = directions[:5]
-        last_one = directions[5]
+        direction: Literal["CALL", "PUT"] | None = None
+        pattern = ""
+        if np.all(directions[:n] == 1) and directions[-1] == -1:
+            direction, pattern = "CALL", "bullish_pullback"
+        elif np.all(directions[:n] == -1) and directions[-1] == 1:
+            direction, pattern = "PUT", "bearish_pullback"
 
-        # Patrón alcista: +++++ seguido de -
-        if all(d == 1 for d in first_five) and last_one == -1:
-            return Signal(
-                data=full_ticks,
-                direction="CALL",
-                duration=duration,
-                duration_unit=duration_unit,
-                extras={
-                    "strategy": "MomentumPullbackFive",
-                    "pattern": "bullish_pullback",
-                    "signal_epoch": ticks[-1].epoch,
-                },
-            )
+        if direction is None:
+            return None
+        if inverted_signal:
+            direction = "PUT" if direction == "CALL" else "CALL"
 
-        # Patrón bajista: ----- seguido de +
-        if all(d == -1 for d in first_five) and last_one == 1:
-            return Signal(
-                data=full_ticks,
-                direction="PUT",
-                duration=duration,
-                duration_unit=duration_unit,
-                extras={
-                    "strategy": "MomentumPullbackFive",
-                    "pattern": "bearish_pullback",
-                    "signal_epoch": ticks[-1].epoch,
-                },
-            )
+        target_duration = duration if 1 <= duration <= 10 else self.config.default_duration
+        return Signal(
+            data=ticks, direction=direction, duration=target_duration, duration_unit="t",
+            extras={
+                "strategy": "MomentumPullbackFive",
+                "pattern": pattern,
+                "signal_epoch": ticks[-1].epoch,
+            },
+        )
 
-        return None
+
+# Alias de compatibilidad (deprecado): el nombre canónico lleva sufijo Strategy.
+MomentumPullbackFive = MomentumPullbackFiveStrategy

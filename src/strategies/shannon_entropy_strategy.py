@@ -14,7 +14,7 @@ from strategies.base import Strategy
 
 
 class ShannonEntropyConfig(BaseModel):
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     window: int = Field(default=24, ge=15, le=60, description="Ventana de ticks para calcular frecuencias")
     word_length: int = Field(default=3, ge=2, le=4, description="Longitud del patrón binario")

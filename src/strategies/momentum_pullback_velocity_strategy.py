@@ -1,10 +1,29 @@
 from typing import Any, Literal
 
 from derivpy import Candle, Tick
+from pydantic import BaseModel, ConfigDict, Field
 
 from core.models import Signal
 from strategies.base import Strategy
 
+
+class MomentumPullbackVelocityConfig(BaseModel):
+    """Parámetros de MomentumPullbackVelocityStrategy (velocidades en pips/tick)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    impulse_ticks: int = Field(default=2, ge=1, le=5, description="Ticks promediados en el impulso")
+    min_velocity_ratio: float = Field(
+        default=1.0, ge=1.0, le=5.0,
+        description="Zona muerta simétrica alrededor de ratio=1 (1.0 = solo excluye empate exacto)",
+    )
+    pip_size: int | None = Field(
+        default=None, ge=0, le=8,
+        description="Decimales del pip; None = tomar del Tick, con fallback a default_pip_size",
+    )
+    default_pip_size: int = Field(default=2, ge=0, le=8, description="Fallback por instrumento")
+    default_duration: int = Field(default=1, ge=1, le=10)
+    
 
 class MomentumPullbackVelocityStrategy(Strategy):
     """
@@ -49,48 +68,23 @@ class MomentumPullbackVelocityStrategy(Strategy):
     PATTERN_LENGTH: int = 7
     DIRECTIONS_LENGTH: int = PATTERN_LENGTH - 1
     MOMENTUM_LENGTH: int = 5
-    DEFAULT_IMPULSE_TICKS: int = 2
-    DEFAULT_PIP_SIZE: int = 2
 
-    def __init__(
-        self,
-        impulse_ticks: int = DEFAULT_IMPULSE_TICKS,
-        min_velocity_ratio: float = 1.0,
-        pip_size: int | None = None,
-    ):
-        """
-        Args:
-            impulse_ticks: cuántos ticks del impulso se promedian (1 a 5).
-            min_velocity_ratio: umbral de la zona muerta. Debe ser >= 1.0.
-                1.0 = sin zona muerta. 1.25 = exige 25% de diferencia.
-            pip_size: decimales del pip. Si es None, se toma del Tick
-                y, si no viene, se usa DEFAULT_PIP_SIZE.
-
-        Raises:
-            ValueError: si algún parámetro está fuera de rango.
-        """
-        if not 1 <= impulse_ticks <= self.MOMENTUM_LENGTH:
-            raise ValueError(
-                f"impulse_ticks debe estar entre 1 y {self.MOMENTUM_LENGTH}, "
-                f"recibido: {impulse_ticks}"
-            )
-
-        if min_velocity_ratio < 1.0:
-            raise ValueError(
-                f"min_velocity_ratio debe ser >= 1.0, recibido: {min_velocity_ratio}"
-            )
-
-        self.impulse_ticks = impulse_ticks
-        self.min_velocity_ratio = min_velocity_ratio
-        self.pip_size = pip_size
+    def __init__(self, config: MomentumPullbackVelocityConfig | None = None) -> None:
+        self.config = config or MomentumPullbackVelocityConfig()
+        self.impulse_ticks = self.config.impulse_ticks
+        self.min_velocity_ratio = self.config.min_velocity_ratio
+        self.pip_size = self.config.pip_size
 
     def get_signal(
         self,
         data: list[Candle | Tick],
         duration: int = 1,
         duration_unit: Literal["d", "m", "s", "h", "t"] = "t",
+        inverted_signal: bool = False,
         **kwargs: Any,
     ) -> Signal | None:
+        if duration_unit != "t": return None
+
         ticks = list(data)
 
         if len(ticks) < self.PATTERN_LENGTH:
@@ -140,6 +134,9 @@ class MomentumPullbackVelocityStrategy(Strategy):
             direction = "PUT" if impulse_dominates else "CALL"
             pattern = "bearish_pullback"
 
+        if inverted_signal:
+            direction = "PUT" if direction == "CALL" else "CALL"
+
         return Signal(
             data=ticks,
             direction=direction,
@@ -154,6 +151,7 @@ class MomentumPullbackVelocityStrategy(Strategy):
                 impulse_dominates=impulse_dominates,
                 pip_size=pip_size,
                 signal_epoch=getattr(window[-1], "epoch", None),
+                inverted_signal=inverted_signal,
             ),
         )
 
@@ -193,12 +191,11 @@ class MomentumPullbackVelocityStrategy(Strategy):
         return last_direction == -base_direction
 
     def _resolve_pip_size(self, bar: Candle | Tick) -> int:
-        """Prioridad: parámetro explícito > atributo del tick > default."""
+        """Prioridad: parámetro explícito > atributo del tick > default de config."""
         if self.pip_size is not None:
             return self.pip_size
-
         value = getattr(bar, "pip_size", None)
-        return int(value) if value is not None else self.DEFAULT_PIP_SIZE
+        return int(value) if value is not None else self.config.default_pip_size
 
     def _calculate_velocities(
         self, prices: list[float], pip: float

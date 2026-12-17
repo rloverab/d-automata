@@ -13,7 +13,7 @@ from strategies.base import Strategy
 
 
 class VolatilitySqueezeConfig(BaseModel):
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     short_atr_window: int = Field(default=5, ge=3)
     long_atr_window: int = Field(default=30, ge=15)

@@ -5,6 +5,20 @@ from derivpy import Candle, Tick
 from core.models import Signal
 from strategies.base import Strategy
 
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class MomentumPullbackAdaptiveConfig(BaseModel):
+    """Parámetros de MomentumPullbackAdaptiveStrategy."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    impulse_ticks: int = Field(
+        default=2, ge=1, le=5,
+        description="Ticks del impulso comparados contra el pullback de 1 tick",
+    )
+    default_duration: int = Field(default=1, ge=1, le=10)
+
 
 class MomentumPullbackAdaptiveStrategy(Strategy):
     """
@@ -54,87 +68,56 @@ class MomentumPullbackAdaptiveStrategy(Strategy):
     PATTERN_LENGTH: int = 7
     DIRECTIONS_LENGTH: int = PATTERN_LENGTH - 1
     MOMENTUM_LENGTH: int = 5
-    DEFAULT_IMPULSE_TICKS: int = 2
 
-    def __init__(self, impulse_ticks: int = DEFAULT_IMPULSE_TICKS):
-        """
-        Inicializa la estrategia.
-
-        Args:
-            impulse_ticks: cantidad de ticks del impulso a comparar.
-                Rango válido: 1 a MOMENTUM_LENGTH (5).
-
-        Raises:
-            ValueError: si impulse_ticks está fuera del rango válido.
-        """
-        if not 1 <= impulse_ticks <= self.MOMENTUM_LENGTH:
-            raise ValueError(
-                f"impulse_ticks debe estar entre 1 y {self.MOMENTUM_LENGTH}, "
-                f"recibido: {impulse_ticks}"
-            )
-
-        self.impulse_ticks = impulse_ticks
+    def __init__(self, config: MomentumPullbackAdaptiveConfig | None = None) -> None:
+        self.config = config or MomentumPullbackAdaptiveConfig()
+        self.impulse_ticks = self.config.impulse_ticks  # los helpers existentes lo usan
 
     def get_signal(
         self,
         data: list[Candle | Tick],
         duration: int = 1,
         duration_unit: Literal["d", "m", "s", "h", "t"] = "t",
+        inverted_signal: bool = False,
         **kwargs: Any,
     ) -> Signal | None:
-        """
-        Evalúa los últimos ticks y genera una señal si se cumple el patrón.
-
-        Returns:
-            Signal: si existe patrón válido.
-            None: si no hay datos suficientes, no hay patrón, o el impulso
-                y el pullback son iguales.
-        """
+        """Evalúa el patrón +++++- / -----+ y decide continuación vs reversión."""
+        if duration_unit != "t":
+            return None
         ticks = list(data)
-
         if len(ticks) < self.PATTERN_LENGTH:
             return None
 
-        window = ticks[-self.PATTERN_LENGTH :]
+        window = ticks[-self.PATTERN_LENGTH:]
         prices = [float(bar.quote) for bar in window]
-
         directions = self._calculate_directions(prices)
-
         if len(directions) != self.DIRECTIONS_LENGTH:
             return None
 
         first_five = directions[: self.MOMENTUM_LENGTH]
-        last_direction = directions[-1]
-
-        if not self._is_valid_pattern(first_five, last_direction):
+        if not self._is_valid_pattern(first_five, directions[-1]):
             return None
 
         impulse, pullback = self._calculate_impulse_and_pullback(prices)
-
         if impulse == pullback:
             return None
 
         impulse_dominates = impulse > pullback
-
         if first_five[0] == 1:
-            direction: Literal["CALL", "PUT"] = (
-                "CALL" if impulse_dominates else "PUT"
-            )
+            direction: Literal["CALL", "PUT"] = "CALL" if impulse_dominates else "PUT"
             pattern = "bullish_pullback"
         else:
             direction = "PUT" if impulse_dominates else "CALL"
             pattern = "bearish_pullback"
 
+        if inverted_signal:
+            direction = "PUT" if direction == "CALL" else "CALL"
+
+        target_duration = duration if 1 <= duration <= 10 else self.config.default_duration
         return Signal(
-            data=ticks,
-            direction=direction,
-            duration=duration,
-            duration_unit=duration_unit,
+            data=ticks, direction=direction, duration=target_duration, duration_unit="t",
             extras=self._build_extras(
-                pattern=pattern,
-                directions=directions,
-                impulse=impulse,
-                pullback=pullback,
+                pattern=pattern, directions=directions, impulse=impulse, pullback=pullback,
                 impulse_dominates=impulse_dominates,
                 signal_epoch=getattr(window[-1], "epoch", None),
             ),

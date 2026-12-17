@@ -13,7 +13,7 @@ from strategies.base import Strategy
 
 
 class TickImbalanceConfig(BaseModel):
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     window: int = Field(default=10, ge=5, le=30)
     imbalance_threshold: float = Field(default=0.8, ge=0.6, le=1.0)
