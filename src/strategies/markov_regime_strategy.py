@@ -418,9 +418,6 @@ class MarkovRegimeStrategy(Strategy):
         if horizon > max_allowed_horizon:
             return None
 
-        # NUEVO: límite máximo de duración aceptada (ajustable por instrumento)
-        max_allowed_horizon = kwargs.get("max_horizon", 50)
-
         # NUEVO: horizonte efectivo que compensa el desfase de ejecución.
         # Con execution_delay=0, effective_horizon == horizon (comportamiento clásico).
         effective_horizon = horizon + self.execution_delay

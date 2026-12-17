@@ -18,6 +18,7 @@ from derivpy.reconnection import ReconnectionConfig, ReconnectionEvent, Reconnec
 from websockets import ConnectionClosedError, ConnectionClosedOK
 
 from config.config import settings
+from config.strategies_config import load_strategy
 from core.models import Signal
 from db.manager import create_manager_from_settings
 from db.models import RoundRecord, TradeRecord
@@ -26,6 +27,7 @@ from db.trade_store import TradeStore
 from inverter.loss_streak_inverter import LossStreakInverter
 from optimizer.duration_optimizer import DurationOptimizer, OptimizerWeights
 from risk.recovery_matrix_calculator import RecoveryMatrixCalculator, TradeResult
+from strategies.base import Strategy
 from strategies.shannon_entropy_strategy import ShannonEntropyConfig, ShannonEntropyStrategy
 
 logger = logging.getLogger(__name__)
@@ -38,6 +40,9 @@ class TradingEngine:
         symbol: str,
         mode: ReconnectionMode,
         persist_rounds: bool = False,
+        strategy: Strategy | None = None,      # inyección directa (tests/unit)
+        strategy_name: str = "shannon_entropy",
+        profile: str = "live",
     ):
         md_config = ReconnectionConfig(
             mode=mode,
@@ -106,16 +111,16 @@ class TradingEngine:
         #     )
         # )
 
-        self.strategy = ShannonEntropyStrategy(
-            ShannonEntropyConfig(
-                window=32,
-                word_length=3,
-                entropy_threshold=2.2,
-                min_conditional_prob=0.67,
-                default_duration=6
-            )
-        )
-
+        # self.strategy = ShannonEntropyStrategy(
+        #     ShannonEntropyConfig(
+        #         window=32,
+        #         word_length=3,
+        #         entropy_threshold=2.2,
+        #         min_conditional_prob=0.67,
+        #         default_duration=6
+        #     )
+        # )
+        self.strategy = strategy if strategy is not None else load_strategy(strategy_name, profile=profile)
         self.filters = []
         self.duration = self.strategy.config.default_duration
 

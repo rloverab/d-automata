@@ -1,0 +1,9 @@
+strategy: shannon_entropy
+version: "1.0.0"
+params:
+  window: 32
+  word_length: 3
+  entropy_threshold: 2.2
+  min_conditional_prob: 0.67
+  min_prefix_samples: 3
+  default_duration: 6

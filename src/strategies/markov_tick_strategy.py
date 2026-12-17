@@ -189,36 +189,4 @@ class MarkovTickStrategy(Strategy):
         self.ticks_desde_ultima_estimacion = 0
 
         if verbose:
-            logger.debug(f"🔄 Matriz P reestimada con {len(estados_secuencia)} transiciones")
-
-    def get_signal(self, data, duration = 10, duration_unit = "t", **kwargs):
-        """Genera señal CALL/PUT/HOLD basada en estado actual."""
-        ticks_buffer: list[Tick] = data
-        if len(ticks_buffer) < self.estimated_window:
-            return None
-
-        # Calcular estado actual
-        ticks_ventana = list(ticks_buffer)[-self.ventana_caracteristicas:]
-        estado_actual, momentum = self.calcular_caracteristicas(ticks_ventana)
-
-        i = self._mapa_estados[estado_actual]
-        probs = self.P[i]
-
-        # Buscar estado siguiente más probable
-        j_max = np.argmax(probs)
-        estado_siguiente = self.ESTADOS[j_max]
-        prob_max = probs[j_max]
-
-        # Lógica de decisión
-        if prob_max < self.UMBRAL_PROB:
-            return None
-
-        # Extraer dirección del estado siguiente
-        if estado_siguiente.startswith('UP'):
-            if momentum > 0:
-                return Signal(direction='CALL', data=ticks_buffer, duration=duration, duration_unit=duration_unit, extras={"momentum": momentum, "estado": estado_siguiente})
-        elif estado_siguiente.startswith('DOWN'):
-            if momentum < 0:
-                return Signal(direction='PUT', data=ticks_buffer, duration=duration, duration_unit=duration_unit, extras={"momentum": momentum, "estado": estado_siguiente})
-        else:
-            return None
+            logger.debug(f"🔄 Matriz P reestimada con {len(estados_secuencia)} transiciones")    

@@ -1,6 +1,9 @@
-# =====================================================================
-# FILTRO DE ENTROPÍA DE SHANNON (Regímenes Deterministas)
-# =====================================================================
+"""Entropía de Shannon sobre palabras binarias de ticks.
+
+Hipótesis: cuando la entropía de las palabras de longitud k cae por debajo
+del umbral, el flujo exhibe estructura local; la probabilidad condicional
+del prefijo actual predice el siguiente bit para entrada en T+1.
+"""
 
 from collections import Counter
 from typing import Any, Literal
@@ -30,9 +33,15 @@ class ShannonEntropyConfig(BaseModel):
         description="Probabilidad mínima del siguiente bit dado el prefijo actual",
     )
     default_duration: int = Field(default=3, ge=1, le=10)
+    min_prefix_samples: int = Field(default=8, ge=2, le=50, description="Muestra mínima del prefijo para estimar la probabilidad condicional")
 
 
 class ShannonEntropyStrategy(Strategy):
+    """CALL/PUT si H < entropy_threshold y P(bit|prefijo) >= min_conditional_prob.
+
+    Advertencia: con ~window ticks, la entropía está sesgada a la baja y las
+    probabilidades condicionales tienen alta varianza (ver min_prefix_samples).
+    """
     def __init__(self, config: ShannonEntropyConfig | None = None) -> None:
         self.config = config or ShannonEntropyConfig()
 
@@ -44,6 +53,7 @@ class ShannonEntropyStrategy(Strategy):
         inverted_signal: bool = False,
         **kwargs: Any,
     ) -> Signal | None:
+        """Signal si baja entropía + prob. condicional direccional con soporte suficiente."""
         if duration_unit != "t":
             return None
 
@@ -81,7 +91,7 @@ class ShannonEntropyStrategy(Strategy):
         count_down = counts.get(prefix + "0", 0)
         total_prefix = count_up + count_down
 
-        if total_prefix < 3:  # Muestra mínima para evitar sobreajuste
+        if total_prefix < self.config.min_prefix_samples:  # Muestra mínima para evitar sobreajuste
             return None
 
         prob_up = count_up / total_prefix

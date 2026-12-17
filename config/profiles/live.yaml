@@ -1,0 +1,3 @@
+strategies:
+  shannon_entropy:
+    min_prefix_samples: 3

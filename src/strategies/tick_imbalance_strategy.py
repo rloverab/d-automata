@@ -1,7 +1,4 @@
-# =====================================================================
-# ASIMETRÍA DE MICRO-VELAS (Tick Imbalance & Absorción)
-# =====================================================================
-
+"""Asimetría de micro-velas: absorción de ticks débiles con baja eficiencia."""
 from typing import Any, Literal
 
 from derivpy import Candle, Tick
@@ -22,6 +19,12 @@ class TickImbalanceConfig(BaseModel):
 
 
 class TickImbalanceStrategy(Strategy):
+    """Opera contra la mayoría de ticks cuando el desplazamiento neto es bajo
+    (absorción) y el último tick confirma la dirección contraria.
+
+    Nota: con window=10 y threshold=0.8 solo califica (9↑,1↓) o espejo;
+    la granularidad del umbral depende de la paridad de la ventana.
+    """
     def __init__(self, config: TickImbalanceConfig | None = None) -> None:
         self.config = config or TickImbalanceConfig()
 
@@ -30,8 +33,10 @@ class TickImbalanceStrategy(Strategy):
         data: list[Candle | Tick],
         duration: int = 2,
         duration_unit: Literal["d", "m", "s", "h", "t"] = "t",
+        inverted_signal: bool = False,
         **kwargs: Any,
     ) -> Signal | None:
+        """Signal si |imbalance| >= umbral, ER < máximo y el tick de disparo confirma."""
         if duration_unit != "t":
             return None
 
@@ -66,6 +71,9 @@ class TickImbalanceStrategy(Strategy):
 
         if not direction:
             return None
+
+        if inverted_signal:
+            direction = "PUT" if direction == "CALL" else "CALL"
 
         target_duration = duration if 1 <= duration <= 5 else self.config.default_duration
 

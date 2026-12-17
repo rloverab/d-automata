@@ -168,7 +168,9 @@ class BacktestEngine:
 
             self._f.signals_attempted += 1
             signal = self.strategy.get_signal(
-                data=list(window), duration=self.cfg.duration, inverted_signal=self._inverted_signal,
+                data=list(window), 
+                duration=self.cfg.duration, 
+                inverted_signal=self._inverted_signal,
             )
             if signal is None:
                 continue

@@ -1,6 +1,4 @@
-# =====================================================================
-# RUPTURA DE COMPRESIÓN DE VOLATILIDAD (Squeeze Breakout)
-# =====================================================================
+"""Reversión por agotamiento de racha: Z-score del impulso + desaceleración."""
 
 from typing import Any, Literal
 
@@ -28,6 +26,9 @@ class VolatilitySqueezeConfig(BaseModel):
 
 
 class VolatilitySqueezeStrategy(Strategy):
+    """Opera contra el impulso acumulado cuando su Z-score (normalizado por la
+    volatilidad larga) excede el umbral y el último tick desacelera.
+    """
     def __init__(self, config: VolatilitySqueezeConfig | None = None) -> None:
         self.config = config or VolatilitySqueezeConfig()
 
@@ -39,6 +40,7 @@ class VolatilitySqueezeStrategy(Strategy):
         inverted_signal: bool = False,
         **kwargs: Any,
     ) -> Signal | None:
+        """Signal si |z| > z_threshold y (opcional) el último delta es menor al previo."""
         if duration_unit != "t":
             return None
 
