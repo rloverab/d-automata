@@ -1,0 +1,5 @@
+strategy: experimental
+version: "1.0.0"
+params:
+  momentum_ticks: 5
+  default_duration: 10

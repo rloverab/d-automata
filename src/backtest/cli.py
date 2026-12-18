@@ -6,6 +6,7 @@ import asyncio
 import json
 from datetime import datetime
 from pathlib import Path
+import sys
 from typing import Any
 
 import yaml
@@ -17,11 +18,39 @@ from backtest.runner import export_run, run_sweep
 from config.strategies_config import load_strategy
 from strategies import STRATEGY_REGISTRY
 
-# Aliases cortos heredados del CLI anterior (retrocompatibilidad)
+# Mapeo de atajos a nombres canónicos
 STRATEGY_ALIASES: dict[str, str] = {
-    "shannon": "shannon_entropy", "zscore": "z_score_reversion",
-    "squeeze": "volatility_squeeze", "imbalance": "tick_imbalance",
+    "shannon": "shannon_entropy", 
+    "zscore": "z_score_reversion",
+    "squeeze": "volatility_squeeze", 
+    "imbalance": "tick_imbalance",
 }
+
+def _get_alias(canonical: str) -> str | None:
+    """Devuelve el atajo si existe para un nombre canónico."""
+    for alias, target in STRATEGY_ALIASES.items():
+        if target == canonical:
+            return alias
+    return None
+
+
+def _resolve_strategy(value: str) -> str:
+    """Resuelve atajos (aliases) a nombres canónicos y valida contra el registro."""
+    aliases = {
+        "shannon": "shannon_entropy", 
+        "zscore": "z_score_reversion",
+        "squeeze": "volatility_squeeze", 
+        "imbalance": "tick_imbalance",
+    }
+    # Normaliza a minúsculas y resuelve el alias si existe
+    canonical = aliases.get(value.lower(), value.lower())
+    
+    if canonical not in STRATEGY_REGISTRY:
+        raise argparse.ArgumentTypeError(
+            f"Estrategia '{value}' no reconocida. "
+            f"Opciones válidas: {', '.join(sorted(STRATEGY_REGISTRY.keys()))}"
+        )
+    return canonical
 
 
 def _parse_durations(s: str) -> list[int]:
@@ -43,34 +72,62 @@ def _parse_overrides(pairs: list[str]) -> dict[str, Any]:
 
 
 def add_arguments(ap: argparse.ArgumentParser) -> None:
-    """Registra los argumentos de backtest en cualquier parser."""
-    ap.add_argument("--symbol", default="1HZ10V")
-    src = ap.add_mutually_exclusive_group(required=True)
-    src.add_argument("--ticks-file", help="JSONL/CSV exportado por TickExporter")
-    src.add_argument("--fetch", type=int, help="Descargar N ticks de la API")
-    ap.add_argument("--strategy", default="shannon_entropy",
-                    choices=sorted(set(STRATEGY_REGISTRY) | set(STRATEGY_ALIASES)))
-    ap.add_argument("--profile", default="backtest", help="Perfil en config/profiles/")
-    ap.add_argument("--param", action="append", default=[], metavar="CLAVE=VALOR",
-                    help="Override puntual repetible (ej. --param window=40)")
-    ap.add_argument("--durations", default="5", help="5 | 1-10 | 3,5,7")
-    ap.add_argument("--inverted", action="store_true")
-    ap.add_argument("--payout", type=float, default=90.5)
-    ap.add_argument("--capital", type=float, default=40.0)
-    ap.add_argument("--allocation", type=float, default=10.0)
-    ap.add_argument("--tp", type=float, default=None)
-    ap.add_argument("--sl", type=float, default=None)
-    ap.add_argument("--max-trades", type=int, default=2)
-    ap.add_argument("--target-wins", type=int, default=1)
-    ap.add_argument("--min-bet", type=float, default=0.35)
-    ap.add_argument("--concurrency", type=int, default=1)
-    ap.add_argument("--buffer", type=int, default=1200)
-    ap.add_argument("--out-dir", default=None)
+    """Registra los argumentos de backtest en cualquier parser con descripciones completas."""
+    ap.add_argument(
+        "--list", 
+        action="store_true", 
+        help="Muestra la lista completa de estrategias y sus atajos, y termina."
+    )
+    
+    ap.add_argument("--symbol", default="1HZ10V", help="Símbolo del subyacente (ej: 1HZ10V, R_100)")
+    
+    src = ap.add_mutually_exclusive_group(required=False) # Cambiado a False para permitir solo --list
+    src.add_argument("--ticks-file", help="Ruta al archivo JSONL/CSV exportado por TickExporter")
+    src.add_argument("--fetch", type=int, help="Descargar N ticks directamente de la API de Deriv")
+    
+    ap.add_argument(
+        "--strategy", 
+        type=_resolve_strategy, 
+        default="shannon_entropy",
+        help="Estrategia a evaluar. Usa --list para ver todas las opciones."
+    )
+    ap.add_argument("--profile", default="backtest", help="Perfil de entorno en config/profiles/ (default: backtest)")
+    ap.add_argument("--param", action="append", default=[], metavar="CLAVE=VALOR", help="Override puntual repetible (ej: --param window=40)")
+    ap.add_argument("--durations", default="5", help="Duración del contrato en ticks. Ej: 5 | 1-10 | 3,5,7")
+    ap.add_argument("--inverted", action="store_true", help="Invertir la dirección de las señales (CALL ↔ PUT)")
+    
+    # Parámetros de riesgo y capital
+    ap.add_argument("--payout", type=float, default=90.5, help="Porcentaje de payout del broker (default: 90.5)")
+    ap.add_argument("--capital", type=float, default=40.0, help="Capital inicial de la ronda de backtest (default: 40.0)")
+    ap.add_argument("--allocation", type=float, default=10.0, help="Monto asignado por trade (default: 10.0)")
+    ap.add_argument("--tp", type=float, default=None, help="Take Profit global de la ronda (default: desactivado)")
+    ap.add_argument("--sl", type=float, default=None, help="Stop Loss global de la ronda (default: desactivado)")
+    ap.add_argument("--max-trades", type=int, default=2, help="Máximo de trades por ronda (default: 2)")
+    ap.add_argument("--target-wins", type=int, default=1, help="Wins necesarios para cerrar la ronda (default: 1)")
+    ap.add_argument("--min-bet", type=float, default=0.35, help="Stake mínimo permitido por el broker (default: 0.35)")
+    
+    # Parámetros de ejecución
+    ap.add_argument("--concurrency", type=int, default=1, help="Trades concurrentes máximos (default: 1)")
+    ap.add_argument("--buffer", type=int, default=1200, help="Tamaño del buffer de ticks para calentamiento (default: 1200)")
+    ap.add_argument("--out-dir", default=None, help="Directorio de salida de los reportes (default: exports/<symbol>_<timestamp>)")
 
 
 def run(args: argparse.Namespace) -> None:
     """Corrida única o sweep; la estrategia se carga SIEMPRE desde el registro/YAML."""
-    key = STRATEGY_ALIASES.get(args.strategy, args.strategy)
+    if args.list:
+        print("\n📊 Estrategias disponibles en el registro:")
+        print("-" * 60)
+        for canonical in sorted(STRATEGY_REGISTRY.keys()):
+            alias = _get_alias(canonical)
+            if alias:
+                print(f"  • {canonical:<26} (Atajo: --strategy {alias})")
+            else:
+                print(f"  • {canonical}")
+        print("-" * 60)
+        print("💡 Consejo: Puedes usar el nombre completo o el atajo en el parámetro --strategy.\n")
+        sys.exit(0)  # Termina el programa exitosamente aquí
+        
+    key = args.strategy  
     overrides = _parse_overrides(args.param)
 
     def factory():

@@ -32,6 +32,8 @@ from utils.logger import setup_logger
 
 from backtest import cli as backtest_cli
 from strategies import STRATEGY_REGISTRY
+from utils.tick_exporter import TickExporter
+from utils.tick_fetcher import fetch_ticks
 
 logger = logging.getLogger(__name__)
 
@@ -224,6 +226,43 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("-s", "--symbol", default=None, help="Filtra por símbolo (default: todos).")
     x.add_argument("--format", choices=["both", "jsonl", "csv"], default="both")
     x.add_argument("--dir", default="exports")
+
+    f = sub.add_parser(
+        "fetch", 
+        help="Descarga histórico de ticks de Deriv a archivos locales (JSONL/CSV)."
+    )
+    f.add_argument(
+        "-s", "--symbol", 
+        default="1HZ10V", 
+        choices=["1HZ10V", "1HZ25V", "1HZ50V", "1HZ75V", "1HZ100V", "R_10", "R_25", "R_50", "R_75", "R_100"],
+        help="Símbolo del subyacente (ej: 1HZ10V, R_100). Default: 1HZ10V"
+    )
+    f.add_argument(
+        "-c", "--count", 
+        type=int, 
+        default=5000, 
+        metavar="N",
+        help="Cantidad de ticks a descargar (múltiplo de 1000 recomendado). Default: 5000"
+    )
+    f.add_argument(
+        "--format", 
+        choices=["jsonl", "csv", "both"], 
+        default="jsonl",
+        help="Formato de salida. 'jsonl' es más rápido y ligero para backtesting. Default: jsonl"
+    )
+    f.add_argument(
+        "--out-dir", 
+        default=None, 
+        metavar="DIR",
+        help="Directorio de salida. Default: exports/<symbol>_<YYYYMMDD_HHMMSS>"
+    )
+    f.add_argument(
+        "--pause", 
+        type=float, 
+        default=0.3, 
+        metavar="SEC",
+        help="Pausa en segundos entre batches de 1000 ticks para evitar rate limits de la API. Default: 0.3"
+    )
     return parser
 
 
@@ -251,6 +290,34 @@ def main() -> None:
             asyncio.run(run_trading(symbol=args.symbol, mode_name=args.reconnection_mode,
                                     account_mode=args.account, strategy_name=args.strategy,
                                     profile=args.profile))
+        elif args.command == "fetch":
+            run_tag = datetime.now().strftime("%Y%m%d_%H%M%S")
+            out_dir = Path(args.out_dir or f"exports/{args.symbol}_{run_tag}")
+            out_dir.mkdir(parents=True, exist_ok=True)
+            
+            logger.info("⏳ Descargando %d ticks de %s...", args.count, args.symbol)
+            # Asume que fetch_ticks está importado de utils.tick_fetcher
+            ticks = asyncio.run(fetch_ticks(args.symbol, args.count, args.pause))
+            
+            if not ticks:
+                logger.error("❌ No se obtuvieron ticks. Verifica DERIV_TOKEN en .env y el símbolo.")
+                sys.exit(1)
+                
+            logger.info("✅ Descargados %d ticks exitosamente", len(ticks))
+            
+            if args.format in ("jsonl", "both"):
+                jsonl_path = out_dir / f"ticks_{args.symbol}.jsonl"
+                TickExporter.to_jsonl(ticks, jsonl_path)
+                logger.info("📄 Guardado: %s", jsonl_path.name)
+                
+            if args.format in ("csv", "both"):
+                csv_path = out_dir / f"ticks_{args.symbol}.csv"
+                TickExporter.to_csv(ticks, csv_path)
+                logger.info("📄 Guardado: %s", csv_path.name)
+                
+            logger.info("📁 Directorio: %s", out_dir.resolve())
+            logger.info("   Rango temporal: %s → %s", ticks[0].epoch, ticks[-1].epoch)
+            logger.info("   Duración real de mercado: %.1f minutos", (ticks[-1].epoch - ticks[0].epoch) / 60)
         else:
             build_parser().print_help()
     except KeyboardInterrupt:
