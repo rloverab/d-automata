@@ -16,3 +16,14 @@ def init_strategies_config() -> None:
         doc = {"strategy": key, "version": "1.0.0", "params": config_cls().model_dump(mode="json")}
         path.write_text(yaml.safe_dump(doc, sort_keys=False, allow_unicode=True), encoding="utf-8")
         print(f"+ {path.name}")
+
+
+def init_engine_config() -> None:
+    from config.engine_config import RiskConfig
+    path = CONFIG_ROOT / "engine.yaml"
+    if path.exists():
+        print("= engine.yaml (existe, no se toca)")
+        return
+    doc = {"version": "1.0.0", "risk": RiskConfig().model_dump(mode="json")}
+    path.write_text(yaml.safe_dump(doc, sort_keys=False, allow_unicode=True), encoding="utf-8")
+    print("+ engine.yaml")

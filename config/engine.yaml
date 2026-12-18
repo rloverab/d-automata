@@ -1,0 +1,23 @@
+version: 1.0.0
+risk:
+  payout_pct: 90.5
+  initial_capital: 40.0
+  round_allocation: 10.0
+  max_trades: 2
+  target_wins: 1
+  min_bet: 0.35
+  take_profit: null
+  stop_loss: null
+  max_concurrent_trades: 1
+  use_early_exit: false
+  early_exit_threshold: 0.7
+  use_trailing_stop: false
+  trailing_stop_pct: 0.5
+  inverted_signal: false
+  invert_signal: false
+  use_streak_inversion: false
+  streak_inversion_threshold: 1
+  streak_inversion_reset_on_flip: true
+  use_cooldown: false
+  cooldown_threshold: 3
+  cooldown_omissions: 2

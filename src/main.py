@@ -31,6 +31,7 @@ from utils.db_trade_exporter import DbTradeExporter
 from utils.logger import setup_logger
 
 from backtest import cli as backtest_cli
+from backtest.cli import _resolve_strategy as resolve_strategy
 from strategies import STRATEGY_REGISTRY
 from utils.tick_exporter import TickExporter
 from utils.tick_fetcher import fetch_ticks
@@ -208,8 +209,8 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--init", action="store_true", help="Genera los YAML de estrategias que falten desde sus defaults.")
 
     t = sub.add_parser("trade", help="Trading en vivo/paper con el broker.")
-    t.add_argument("-s", "--symbol", default="R_100")
-    t.add_argument("--strategy", default="shannon_entropy", choices=sorted(STRATEGY_REGISTRY))
+    t.add_argument("-s", "--symbol", default="1HZ10V", help="Símbolo del subyacente (ej: 1HZ10V, R_100)")
+    t.add_argument("--strategy", type=resolve_strategy, default="shannon_entropy", help="Estrategia a operar. Usa 'dauto backtest --list' para ver opciones y atajos.")
     t.add_argument("--profile", default="live", help="Perfil en config/profiles/ (default: live).")
     t.add_argument("--reconnection-mode", choices=list(MODE_MAPPING), default="balanced")
     t.add_argument("--account", choices=["real", "demo"], default="demo")
@@ -286,7 +287,14 @@ def main() -> None:
             backtest_cli.run(args)
         elif args.command == "trade":
             if args.reconnection_mode == "aggressive" and args.account == "real":
-                # (mantener aquí el bloque de advertencia existente, sin cambios)
+                print("\n" + "=" * 70)
+                print("🚨 ADVERTENCIA: MODO AGGRESSIVE + CUENTA REAL")
+                print("=" * 70)
+                print("• El motor NUNCA se detendrá ante fallos (INFINITE_RETRY).")
+                print("• Se operará con DINERO REAL sin parada automática.")
+                print("• Requiere alertas activas y kill switch manual disponible.")
+                print("• Riesgo de pérdida continua ante un bug o régimen adverso.")
+                print("=" * 70)
                 if not _confirm_action("\n¿Confirmas que deseas continuar?", assume_yes=args.yes):
                     logger.info("Operación cancelada por el usuario.")
                     sys.exit(0)
@@ -323,8 +331,9 @@ def main() -> None:
             logger.info("   Duración real de mercado: %.1f minutos", (ticks[-1].epoch - ticks[0].epoch) / 60)
         elif args.command == "config":
             if args.init:
-                from config.bootstrap import init_strategies_config
+                from config.bootstrap import init_strategies_config, init_engine_config
                 init_strategies_config()
+                init_engine_config()
             else:
                 build_parser().parse_args(["config", "-h"])
         else:

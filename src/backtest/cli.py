@@ -16,6 +16,7 @@ from backtest.data import fetch_ticks, load_ticks_file
 from backtest.engine import BacktestEngine
 from backtest.runner import export_run, run_sweep
 from config.strategies_config import load_strategy
+from config.engine_config import load_risk_config
 from strategies import STRATEGY_REGISTRY
 
 # Mapeo de atajos a nombres canónicos
@@ -94,20 +95,20 @@ def add_arguments(ap: argparse.ArgumentParser) -> None:
     ap.add_argument("--profile", default="backtest", help="Perfil de entorno en config/profiles/ (default: backtest)")
     ap.add_argument("--param", action="append", default=[], metavar="CLAVE=VALOR", help="Override puntual repetible (ej: --param window=40)")
     ap.add_argument("--durations", default="5", help="Duración del contrato en ticks. Ej: 5 | 1-10 | 3,5,7")
-    ap.add_argument("--inverted", action="store_true", help="Invertir la dirección de las señales (CALL ↔ PUT)")
+    ap.add_argument("--inverted", action=argparse.BooleanOptionalAction, default=None, help="Invertir señales (CALL ↔ PUT). Si se omite, usa engine.yaml.")
     
     # Parámetros de riesgo y capital
-    ap.add_argument("--payout", type=float, default=90.5, help="Porcentaje de payout del broker (default: 90.5)")
-    ap.add_argument("--capital", type=float, default=40.0, help="Capital inicial de la ronda de backtest (default: 40.0)")
-    ap.add_argument("--allocation", type=float, default=10.0, help="Monto asignado por trade (default: 10.0)")
+    ap.add_argument("--payout", type=float, default=None, help="Override de payout (default: engine.yaml)")
+    ap.add_argument("--capital", type=float, default=None, help="Override de capital inicial (default: engine.yaml)")
+    ap.add_argument("--allocation", type=float, default=None, help="Override de asignación por trade (default: engine.yaml)")
     ap.add_argument("--tp", type=float, default=None, help="Take Profit global de la ronda (default: desactivado)")
     ap.add_argument("--sl", type=float, default=None, help="Stop Loss global de la ronda (default: desactivado)")
-    ap.add_argument("--max-trades", type=int, default=2, help="Máximo de trades por ronda (default: 2)")
-    ap.add_argument("--target-wins", type=int, default=1, help="Wins necesarios para cerrar la ronda (default: 1)")
-    ap.add_argument("--min-bet", type=float, default=0.35, help="Stake mínimo permitido por el broker (default: 0.35)")
+    ap.add_argument("--max-trades", type=int, default=None, help="Override de máx. trades por ronda (default: engine.yaml)")
+    ap.add_argument("--target-wins", type=int, default=None, help="Override de wins objetivo (default: engine.yaml)")
+    ap.add_argument("--min-bet", type=float, default=None, help="Override de stake mínimo (default: engine.yaml)")
     
     # Parámetros de ejecución
-    ap.add_argument("--concurrency", type=int, default=1, help="Trades concurrentes máximos (default: 1)")
+    ap.add_argument("--concurrency", type=int, default=None, help="Override de concurrencia (default: engine.yaml)")
     ap.add_argument("--buffer", type=int, default=1200, help="Tamaño del buffer de ticks para calentamiento (default: 1200)")
     ap.add_argument("--out-dir", default=None, help="Directorio de salida de los reportes (default: exports/<symbol>_<timestamp>)")
 
@@ -135,12 +136,21 @@ def run(args: argparse.Namespace) -> None:
 
     ticks = (load_ticks_file(args.ticks_file) if args.ticks_file
              else asyncio.run(fetch_ticks(args.symbol, args.fetch)))
+    risk_overrides = {
+        k: v for k, v in {
+            "payout_pct": args.payout, "initial_capital": args.capital,
+            "round_allocation": args.allocation, "max_trades": args.max_trades,
+            "target_wins": args.target_wins, "min_bet": args.min_bet,
+            "take_profit": args.tp, "stop_loss": args.sl,
+            "max_concurrent_trades": args.concurrency, "inverted_signal": args.inverted,
+        }.items() if v is not None
+    }
+    risk = load_risk_config(profile=args.profile, overrides=risk_overrides)
     cfg = BacktestConfig(
-        symbol=args.symbol, payout_pct=args.payout, initial_capital=args.capital,
-        round_allocation=args.allocation, take_profit=args.tp, stop_loss=args.sl,
-        max_trades=args.max_trades, target_wins=args.target_wins, min_bet=args.min_bet,
-        max_concurrent_trades=args.concurrency, max_buffer_size=args.buffer,
-        inverted_signal=args.inverted,
+        **risk.model_dump(),
+        symbol=args.symbol,
+        max_buffer_size=args.buffer,
+        entry_delay_ticks=1,
     )
     durations = _parse_durations(args.durations)
     out_dir = Path(args.out_dir or f"exports/{args.symbol}_{datetime.now():%Y%m%d_%H%M%S}")
@@ -151,7 +161,7 @@ def run(args: argparse.Namespace) -> None:
         export_run(report, out_dir, f"{key}_dur{durations[0]}")
         print(json.dumps(report.performance.model_dump(), indent=2))
     else:
-        sweep = run_sweep(ticks, factory, cfg, durations=durations, inverted_options=(args.inverted,))
+        sweep = run_sweep(ticks, factory, cfg, durations=durations, inverted_options=(cfg.inverted_signal,))
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / "sweep.json").write_text(sweep.model_dump_json(indent=2), encoding="utf-8")
         for row in sweep.rows:

@@ -19,6 +19,7 @@ from websockets import ConnectionClosedError, ConnectionClosedOK
 
 from config.config import settings
 from config.strategies_config import load_strategy
+from config.engine_config import RiskConfig, load_risk_config
 from core.models import Signal
 from db.manager import create_manager_from_settings
 from db.models import RoundRecord, TradeRecord
@@ -43,6 +44,7 @@ class TradingEngine:
         strategy: Strategy | None = None,      # inyección directa (tests/unit)
         strategy_name: str = "shannon_entropy",
         profile: str = "live",
+        risk: RiskConfig | None = None,
     ):
         md_config = ReconnectionConfig(
             mode=mode,
@@ -123,23 +125,25 @@ class TradingEngine:
         self.strategy = strategy if strategy is not None else load_strategy(strategy_name, profile=profile)
         self.filters = []
         self.duration = self.strategy.config.default_duration
+        # Capital/riesgo desde fuente única (config/engine.yaml + perfil)
+        risk = risk if risk is not None else load_risk_config(profile=profile)
 
-        # Gestión de capital
-        self.payout_pct = 90.5
-        self.max_trades = 2
-        self.target_wins = 1
-        self.min_bet = 0.35
+        # Gestión de capital (fuente única: RiskConfig)
+        self.payout_pct = risk.payout_pct
+        self.max_trades = risk.max_trades
+        self.target_wins = risk.target_wins
+        self.min_bet = risk.min_bet
         self.trade_results = deque(maxlen=self.max_trades)
-        self.initial_capital: float = 40.0
-        self.round_allocation: float = 10.0
+        self.initial_capital = risk.initial_capital
+        self.round_allocation = risk.round_allocation
         self.remaining_capital: float = 0.0
-        self.take_profit: float = 10040.0
-        self.stop_loss: float = 9960.0
+        self.take_profit = risk.take_profit
+        self.stop_loss = risk.stop_loss
 
-        self.use_early_exit = False
-        self.early_exit_threshold = 0.70
-        self.use_trailing_stop = False
-        self.trailing_stop_pct = 0.50
+        self.use_early_exit = risk.use_early_exit
+        self.early_exit_threshold = risk.early_exit_threshold
+        self.use_trailing_stop = risk.use_trailing_stop
+        self.trailing_stop_pct = risk.trailing_stop_pct
         self.round_target_profit: float = 0.0
 
         self.recovery_calculator = RecoveryMatrixCalculator(
@@ -156,17 +160,17 @@ class TradingEngine:
         # Estado
         self.last_update: Optional[Tick] = None
         self._active_trades: set[asyncio.Task] = set()
-        self._max_concurrent_trades = 1
+        self._max_concurrent_trades = risk.max_concurrent_trades
         self._concurrency_warning_logged = False
 
         self.initial_round_capital: float = 0.0
         self.max_round_pnl: float = 0.0
 
         # Cooldown por losses consecutivos
-        self._use_cooldown = False
+        self._use_cooldown = risk.use_cooldown
         self._consecutive_losses = 0
-        self._cooldown_threshold = 3
-        self._cooldown_omissions = 2
+        self._cooldown_threshold = risk.cooldown_threshold
+        self._cooldown_omissions = risk.cooldown_omissions
         self._in_cooldown = False
         self._cooldown_signals_omitted = 0
         self._cooldown_until_epoch: Optional[float] = None
@@ -200,13 +204,13 @@ class TradingEngine:
             )
         )
 
-        self._invert_signal: bool = False
-        self._inverted_signal: bool = True # OG: True
+        self._invert_signal = risk.invert_signal
+        self._inverted_signal = risk.inverted_signal
 
         # Inversión opcional tras racha de N pérdidas consecutivas
-        self._use_streak_inversion: bool = False
-        self._streak_inversion_threshold: int = 1
-        self._streak_inversion_reset_on_flip: bool = True
+        self._use_streak_inversion = risk.use_streak_inversion
+        self._streak_inversion_threshold = risk.streak_inversion_threshold
+        self._streak_inversion_reset_on_flip = risk.streak_inversion_reset_on_flip
         self.streak_inverter = LossStreakInverter(
             enabled=self._use_streak_inversion,
             loss_threshold=self._streak_inversion_threshold,
@@ -345,12 +349,12 @@ class TradingEngine:
         if self.session_start_balance == 0.0:
             self.session_start_balance = current_total_balance
 
-        if current_total_balance <= self.stop_loss:
+        if self.stop_loss is not None and current_total_balance <= self.stop_loss:
             logger.critical("🛑 STOP LOSS GLOBAL ALCANZADO. Balance: %s", current_total_balance)
             self._is_running = False
             return False
 
-        if current_total_balance >= self.take_profit:
+        if self.take_profit is not None and current_total_balance >= self.take_profit:
             logger.info("🎯 TAKE PROFIT GLOBAL ALCANZADO. Balance: %s", current_total_balance)
             self._is_running = False
             return False
@@ -882,10 +886,10 @@ class TradingEngine:
             await self._evaluate_round_completion()
 
             balance = await self._trading_client.get_balance()
-            if balance.balance >= self.take_profit:
+            if self.take_profit is not None and balance.balance >= self.take_profit:
                 logger.info("🎯 Take Profit alcanzado")
                 self._is_running = False
-            elif balance.balance <= self.stop_loss:
+            elif self.stop_loss is not None and balance.balance <= self.stop_loss:
                 logger.info("🛑 Stop Loss alcanzado")
                 self._is_running = False
             elif balance.balance < 0.35:
@@ -1105,12 +1109,12 @@ class TradingEngine:
             if self.session_start_balance == 0.0:
                 self.session_start_balance = current_total_balance
 
-            if current_total_balance <= self.stop_loss:
+            if self.stop_loss is not None and current_total_balance <= self.stop_loss:
                 logger.critical("🛑 STOP LOSS GLOBAL ALCANZADO. Balance: %s", current_total_balance)
                 self._is_running = False
                 return False
 
-            if current_total_balance >= self.take_profit:
+            if self.take_profit is not None and current_total_balance >= self.take_profit:
                 logger.info("🎯 TAKE PROFIT GLOBAL ALCANZADO. Balance: %s", current_total_balance)
                 self._is_running = False
                 return False
