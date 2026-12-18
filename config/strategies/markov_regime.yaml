@@ -1,0 +1,20 @@
+strategy: markov_regime
+version: 1.0.0
+params:
+  estimated_window: 2000
+  feature_window: 15
+  target_horizon: 10
+  prob_threshold: 0.5
+  direction_margin: 0.03
+  min_row_samples: 30
+  use_momentum_filter: true
+  include_full_buffer_in_signal: false
+  execution_delay: 0
+  max_horizon: 50
+  min_fit_ticks: 500
+  reestimate_every_ticks: 10
+  reestimate_every_seconds: 0.0
+  laplace_alpha: 1.0
+  low_vol_threshold: 0.00015
+  med_vol_threshold: 0.0004
+  default_duration: 10

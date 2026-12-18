@@ -1,0 +1,5 @@
+strategy: momentum_pullback_adaptive
+version: 1.0.0
+params:
+  impulse_ticks: 2
+  default_duration: 1

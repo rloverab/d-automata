@@ -1,0 +1,8 @@
+strategy: z_score_reversion
+version: 1.0.0
+params:
+  short_window: 5
+  long_window: 50
+  z_threshold: 2.5
+  require_deceleration: true
+  default_duration: 4

@@ -204,6 +204,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("-v", "--verbose", action="store_true", help="Logging detallado a archivo (DEBUG).")
     sub = parser.add_subparsers(dest="command")
 
+    c = sub.add_parser("config", help="Gestión de archivos de configuración YAML.")
+    c.add_argument("--init", action="store_true", help="Genera los YAML de estrategias que falten desde sus defaults.")
+
     t = sub.add_parser("trade", help="Trading en vivo/paper con el broker.")
     t.add_argument("-s", "--symbol", default="R_100")
     t.add_argument("--strategy", default="shannon_entropy", choices=sorted(STRATEGY_REGISTRY))
@@ -318,6 +321,12 @@ def main() -> None:
             logger.info("📁 Directorio: %s", out_dir.resolve())
             logger.info("   Rango temporal: %s → %s", ticks[0].epoch, ticks[-1].epoch)
             logger.info("   Duración real de mercado: %.1f minutos", (ticks[-1].epoch - ticks[0].epoch) / 60)
+        elif args.command == "config":
+            if args.init:
+                from config.bootstrap import init_strategies_config
+                init_strategies_config()
+            else:
+                build_parser().parse_args(["config", "-h"])
         else:
             build_parser().print_help()
     except KeyboardInterrupt:

@@ -1,0 +1,11 @@
+strategy: markov_tick
+version: 1.0.0
+params:
+  estimated_window: 2000
+  feature_window: 15
+  reestimate_every_ticks: 200
+  prob_threshold: 0.53
+  min_fit_ticks: 500
+  low_vol_threshold: 0.00015
+  med_vol_threshold: 0.0004
+  default_duration: 10

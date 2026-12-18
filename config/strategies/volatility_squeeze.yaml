@@ -1,0 +1,9 @@
+strategy: volatility_squeeze
+version: 1.0.0
+params:
+  short_atr_window: 5
+  long_atr_window: 30
+  compression_ratio: 0.5
+  squeeze_ticks: 4
+  breakout_multiplier: 2.2
+  default_duration: 7

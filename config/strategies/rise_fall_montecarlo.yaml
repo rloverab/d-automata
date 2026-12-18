@@ -1,0 +1,9 @@
+strategy: rise_fall_montecarlo
+version: 1.0.0
+params:
+  window_size: 2000
+  simulations: 10000
+  threshold: 0.51
+  min_data_points: 100
+  default_duration: 5
+  rng_seed: null

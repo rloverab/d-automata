@@ -1,0 +1,7 @@
+strategy: tick_imbalance
+version: 1.0.0
+params:
+  window: 10
+  imbalance_threshold: 0.8
+  max_efficiency_ratio: 0.4
+  default_duration: 2

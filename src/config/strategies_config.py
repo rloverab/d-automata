@@ -41,6 +41,11 @@ def load_strategy(
     el bot no arranca con configuración rota.
     """
     path = config_root / "strategies" / f"{name}.yaml"
+    if not path.exists():
+        raise RuntimeError(
+            f"No existe config/strategies/{name}.yaml. "
+            f"Genera los YAML desde los defaults del registro con: dauto config init"
+        )
     raw = _read_yaml(path)
     key = raw.get("strategy", name)
     params: dict[str, Any] = dict(raw.get("params") or {})

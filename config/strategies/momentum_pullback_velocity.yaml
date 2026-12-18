@@ -1,0 +1,8 @@
+strategy: momentum_pullback_velocity
+version: 1.0.0
+params:
+  impulse_ticks: 2
+  min_velocity_ratio: 1.0
+  pip_size: null
+  default_pip_size: 2
+  default_duration: 1
