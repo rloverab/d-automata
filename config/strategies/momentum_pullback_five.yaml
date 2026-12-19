@@ -2,4 +2,4 @@ strategy: momentum_pullback_five
 version: 1.0.0
 params:
   momentum_ticks: 5
-  default_duration: 1
+  default_duration: 2

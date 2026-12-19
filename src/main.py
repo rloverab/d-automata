@@ -32,6 +32,7 @@ from utils.logger import setup_logger
 
 from backtest import cli as backtest_cli
 from backtest.cli import _resolve_strategy as resolve_strategy
+from metrics import cli as metrics_cli
 from strategies import STRATEGY_REGISTRY
 from utils.tick_exporter import TickExporter
 from utils.tick_fetcher import fetch_ticks
@@ -231,6 +232,11 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--format", choices=["both", "jsonl", "csv"], default="both")
     x.add_argument("--dir", default="exports")
 
+    mt = sub.add_parser("metrics", help="Métricas derivadas del historial de trades.")
+    mt_sub = mt.add_subparsers(dest="metric", required=True)
+    st = mt_sub.add_parser("streaks", help="Rachas de victorias/derrotas consecutivas (tabla + CSV/JSONL).")
+    metrics_cli.add_arguments(st)
+
     f = sub.add_parser(
         "fetch", 
         help="Descarga histórico de ticks de Deriv a archivos locales (JSONL/CSV)."
@@ -283,6 +289,8 @@ def main() -> None:
                               reset_db=args.reset, assume_yes=args.yes)
         elif args.command == "export":
             handle_export_command(symbol=args.symbol, fmt=args.format, output_dir=args.dir)
+        elif args.command == "metrics":
+            metrics_cli.run(args)
         elif args.command == "backtest":
             backtest_cli.run(args)
         elif args.command == "trade":
