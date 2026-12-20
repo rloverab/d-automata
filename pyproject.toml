@@ -22,10 +22,17 @@ dependencies = [
     "pyyaml>=6.0.3",
     "jsmin>=3.0.1",
     "couchdb3>=3.5.0",
-    "derivpy@git+https://github.com/rloverab/derivpy.git@develop"
-    # "CouchDB>=1.2", # O la librería que uses para CouchDB
-    # "derivpy",    # Tu librería local o empaquetada
+    "websockets>=17.4",
+    "derivpy@git+https://github.com/rloverab/derivpy.git@develop",
 ]
+
+# Grupo de desarrollo (PEP 735; uv / pip>=25.1).
+[dependency-groups]
+dev = ["pytest>=9.2.0"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]   # permite correr pytest sin instalación editable
 
 [project.scripts]
 # Esto crea el ejecutable "dauto" en tu terminal que apunta a la función main() dentro de main.py

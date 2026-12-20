@@ -21,6 +21,7 @@ Divergencias defensivas documentadas (no alteran el flujo con concurrencia=1):
 """
 from __future__ import annotations
 
+import asyncio
 from collections import deque
 from dataclasses import asdict, dataclass, field
 import logging
@@ -244,17 +245,24 @@ class BacktestEngine:
             history=list(self.trade_results), current_round_capital=self.remaining_capital,
         )
 
-    def _check_global_limits(self) -> bool:
-        if self.cfg.stop_loss is not None and self.balance <= self.cfg.stop_loss:
-            self._stop_reason, self._stopped = "GLOBAL_STOP_LOSS", True
-            return False
-        if self.cfg.take_profit is not None and self.balance >= self.cfg.take_profit:
-            self._stop_reason, self._stopped = "GLOBAL_TAKE_PROFIT", True
-            return False
-        if self.balance < self.cfg.min_bet:
-            self._stop_reason, self._stopped = "GLOBAL_MIN_BALANCE", True
-            return False
-        return True
+    async def _check_global_limits(self, balance: float, context: str) -> bool:
+        """Fuente única de SL/TP globales. True => detiene el motor. Paridad con backtest."""
+        if self.take_profit is not None and balance >= self.take_profit:
+            logger.info("🎯 TAKE PROFIT GLOBAL (%s). Balance: %.2f", context, balance)
+            await self._halt("GLOBAL_TAKE_PROFIT"); return True
+        if self.stop_loss is not None and balance <= self.stop_loss:
+            logger.critical("🛑 STOP LOSS GLOBAL (%s). Balance: %.2f", context, balance)
+            await self._halt("GLOBAL_STOP_LOSS"); return True
+        if balance < self.min_bet:
+            logger.critical("💀 BALANCE CRÍTICO (%s): %.2f", context, balance)
+            await self._halt("GLOBAL_MIN_BALANCE"); return True
+        return False
+
+    async def _halt(self, reason: str) -> None:
+        self._is_running = False
+        self._shutdown_event.set()          # despierta consumer/producer/health de inmediato
+        # stop() es idempotente; no awaited aquí para no cancelar la tarea actual desde dentro
+        asyncio.create_task(self.stop())
 
     def _initialize_new_round(self, epoch: float) -> bool:
         if not self._check_global_limits():

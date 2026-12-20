@@ -1,3 +1,5 @@
 strategies:
   shannon_entropy:
     min_prefix_samples: 3
+  rise_fall_montecarlo:
+    rng_seed: null

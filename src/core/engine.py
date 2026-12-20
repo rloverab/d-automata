@@ -12,7 +12,7 @@ import math
 from typing import Optional
 from uuid import uuid4
 
-from derivpy import MarketDataClient, OpenContract, Tick, TradingClient
+from derivpy import MarketDataClient, OpenContract, Tick, TradingClient, Balance
 from derivpy.exceptions import DerivAPIError, DerivConnectionError
 from derivpy.reconnection import ReconnectionConfig, ReconnectionEvent, ReconnectionMode
 from websockets import ConnectionClosedError, ConnectionClosedOK
@@ -68,6 +68,8 @@ class TradingEngine:
 
         self._is_running = False
         self._shutdown_event = asyncio.Event()
+        self._stopped: bool = False
+        self._limits_check_pending: bool = False
         self._market_data_client = MarketDataClient(reconnection_config=md_config)
         self._trading_client = TradingClient(
             app_id=settings.DERIV_APP_ID,
@@ -101,30 +103,10 @@ class TradingEngine:
         self.tick_queue = asyncio.Queue(maxsize=100)
 
         # Estrategia y filtros
-        # self.strategy = VolatilitySqueezeStrategy(
-        #     VolatilitySqueezeConfig(
-        #         short_atr_window=5,
-        #         long_atr_window=60,
-        #         compression_ratio=0.40,
-        #         squeeze_ticks=4,
-        #         breakout_multiplier=2.0,
-        #         # default_duration=10,
-        #         default_duration=7,
-        #     )
-        # )
-
-        # self.strategy = ShannonEntropyStrategy(
-        #     ShannonEntropyConfig(
-        #         window=32,
-        #         word_length=3,
-        #         entropy_threshold=2.2,
-        #         min_conditional_prob=0.67,
-        #         default_duration=6
-        #     )
-        # )
         self.strategy = strategy if strategy is not None else load_strategy(strategy_name, profile=profile)
         self.filters = []
         self.duration = self.strategy.config.default_duration
+        
         # Capital/riesgo desde fuente única (config/engine.yaml + perfil)
         risk = risk if risk is not None else load_risk_config(profile=profile)
 
@@ -523,6 +505,57 @@ class TradingEngine:
         if not task.cancelled() and task.exception():
             logger.error("❌ Trade terminado con error no manejado: %s", task.exception())
 
+
+    async def _check_global_limits(self, balance: float, context: str) -> bool:
+            """Fuente única de SL/TP globales. True => motor detenido por límite.
+            
+            `context` es solo para el log (p.ej. "post-trade", "startup", "new-round").
+            Idempotente: si ya se disparó un halt previo, no hace nada adicional.
+            """
+            if self._stopped:
+                return True
+
+            if self.take_profit is not None and balance >= self.take_profit:
+                logger.info("🎯 TAKE PROFIT GLOBAL (%s). Balance: %.2f", context, balance)
+                await self._halt("GLOBAL_TAKE_PROFIT")
+                return True
+
+            if self.stop_loss is not None and balance <= self.stop_loss:
+                logger.critical("🛑 STOP LOSS GLOBAL (%s). Balance: %.2f", context, balance)
+                await self._halt("GLOBAL_STOP_LOSS")
+                return True
+
+            if balance < self.min_bet:
+                logger.critical("💀 BALANCE CRÍTICO (%s): %.2f < %.2f", context, balance, self.min_bet)
+                await self._halt("GLOBAL_MIN_BALANCE")
+                return True
+
+            return False
+    
+
+    async def _halt(self, reason: str) -> None:
+        """Detiene el motor de forma dirigida por eventos.
+        
+        Setea las flags de parada y dispara `stop()` como tarea aparte.
+        No hace `await self.stop()` para no bloquear la tarea actual (que puede
+        estar dentro de un `finally` de _execute_trade_inner).
+        
+        Idempotente: si ya estaba detenido, es un no-op.
+        """
+        if self._stopped:
+            return
+
+        # 1) Marcar parada cooperativa inmediatamente (el consumer lo ve en el próximo loop).
+        self._is_running = False
+        self._shutdown_event.set()
+
+        logger.warning("⛔ Halt solicitado: %s. Iniciando limpieza...", reason)
+
+        # 2) Disparar stop() como tarea aparte. `_stopped` evita que se ejecute dos veces
+        # si varios callers llaman _halt() concurrentemente.
+        asyncio.create_task(self.stop(), name=f"halt-{reason}")
+
+
     async def _signal_consumer(self) -> None:
         """Consumer que maneja cooldown como omisión de señales individuales."""
         ticks_processed = 0
@@ -571,6 +604,13 @@ class TradingEngine:
                     ticks_processed = signals_attempted = signals_generated = 0
                     signals_passed_filter = signals_executed = signals_omitted = 0
                     last_log_time = current_time
+
+                if self._limits_check_pending:
+                    balance = await self._get_balance_with_retry(attempts=1)
+                    if balance is not None:
+                        self._limits_check_pending = False
+                        if await self._check_global_limits(balance, context="pending-recheck"):
+                            break
 
                 if not await self._ensure_active_round():
                     continue
@@ -681,6 +721,9 @@ class TradingEngine:
 
     def _can_execute_trade(self) -> bool:
         """Valida si se puede ejecutar un trade en este momento."""
+        if not self._is_running or self._shutdown_event.is_set():
+            return False
+        
         if not self._trading_client.is_connection_stable:
             logger.warning("⚠️ Cliente desconectado, omitiendo trade")
             return False
@@ -713,7 +756,14 @@ class TradingEngine:
             await self._execute_trade_inner(signal, bet)
 
     async def _execute_trade_inner(self, signal: Signal, bet) -> None:
-        """Ejecuta un trade delegando la reconexión al gestor único de TradingClient."""
+        """Ejecuta un trade delegando la reconexión al gestor único de TradingClient.
+        
+        Contrato: tras cualquier salida (normal, return temprano, excepción capturada),
+        el `finally` evalúa SL/TP globales SIEMPRE que el trade haya liquidado con éxito
+        (self.settled = True). Esto garantiza que un SL/TP alcanzado detenga el motor
+        incluso en rutas de early-exit, trailing-stop o microcortes de red.
+        """
+        settled = False  # True solo si se contabilizó el resultado del contrato
         try:
             logger.info(
                 "💼 Ejecutando trade: %s @ %s | Invertida: %s",
@@ -738,11 +788,9 @@ class TradingEngine:
                 )
             except (ConnectionClosedOK, ConnectionClosedError, DerivConnectionError) as e:
                 logger.warning("🔌 Conexión interrumpida durante trade: %s", e)
-
                 if not await self._ensure_trading_connection(timeout=20.0):
                     logger.error("❌ No se pudo restablecer conexión, abortando trade")
                     return
-
                 try:
                     br = await self._trading_client.trade(
                         contract_type=signal.direction,
@@ -756,12 +804,10 @@ class TradingEngine:
                     return
 
             max_wait = signal.duration * 2 + 30
-
             try:
                 async with asyncio.timeout(max_wait):
                     async for c in self._trading_client.watch_contract(
-                        br.contract_id,
-                        stop_when_closed=False,
+                        br.contract_id, stop_when_closed=False
                     ):
                         if c.is_expired and c.status != "open":
                             break
@@ -773,7 +819,6 @@ class TradingEngine:
 
             contract: OpenContract | None = None
             max_retries = 3
-
             for attempt in range(max_retries):
                 try:
                     await self._ensure_trading_connection(timeout=15.0)
@@ -783,24 +828,18 @@ class TradingEngine:
                     await asyncio.sleep(2.0)
                 except DerivConnectionError:
                     if attempt < max_retries - 1:
-                        logger.warning(
-                            "🔄 Retry %d/%d para obtener contrato %s",
-                            attempt + 1,
-                            max_retries,
-                            br.contract_id,
-                        )
+                        logger.warning("🔄 Retry %d/%d para obtener contrato %s",
+                                    attempt + 1, max_retries, br.contract_id)
                         await asyncio.sleep(2.0)
                     else:
-                        logger.error(
-                            "❌ No se pudo obtener resultado del contrato %s",
-                            br.contract_id,
-                        )
+                        logger.error("❌ No se pudo obtener resultado del contrato %s", br.contract_id)
                         return
 
             if contract is None:
                 logger.error("❌ Contrato %s sin resultado definitivo", br.contract_id)
                 return
 
+            # --- A partir de aquí, el trade ESTÁ liquidado. ---
             profit = float(getattr(contract, "profit", 0.0) or 0.0)
             if profit > 0:
                 result: TradeResult = "win"
@@ -811,26 +850,21 @@ class TradingEngine:
 
             self.trade_results.append(result)
             self.remaining_capital += profit
+            settled = True  # ← marca crítica para el finally
 
             if not self._optimizer_invert_enabled:
                 self._inverted_signal = self.streak_inverter.record_outcome(
-                    outcome=result,
-                    current_inverted=self._inverted_signal,
+                    outcome=result, current_inverted=self._inverted_signal
                 )
 
             should_activate_cooldown = False
-
             if self._use_cooldown:
                 if result == "loss":
                     self._consecutive_losses += 1
                     logger.info("📉 Loss consecutivo #%d", self._consecutive_losses)
-
                     if self._consecutive_losses >= self._cooldown_threshold:
-                        logger.warning(
-                            "⚠️ %d losses consecutivos detectados. Activando cooldown de %d señales.",
-                            self._consecutive_losses,
-                            self._cooldown_omissions,
-                        )
+                        logger.warning("⚠️ %d losses consecutivos detectados. Activando cooldown de %d señales.",
+                                    self._consecutive_losses, self._cooldown_omissions)
                         should_activate_cooldown = True
                 else:
                     if self._consecutive_losses > 0:
@@ -842,76 +876,99 @@ class TradingEngine:
                 self.max_round_pnl = current_pnl
 
             await self._save_trade_to_db(
-                contract=contract,
-                signal=signal,
-                stake=stake_amount,
-                profit=profit,
-                result=result,
-                current_pnl=current_pnl,
+                contract=contract, signal=signal, stake=stake_amount,
+                profit=profit, result=result, current_pnl=current_pnl,
             )
 
-            logger.info(
-                "✅ Trade completado: %s | Profit: %.2f | Capital restante: %.2f",
-                result,
-                profit,
-                self.remaining_capital,
-            )
+            logger.info("✅ Trade completado: %s | Profit: %.2f | Capital restante: %.2f",
+                        result, profit, self.remaining_capital)
 
-            if self.use_early_exit:
-                if self.recovery_calculator.should_close_round_early(
-                    current_pnl,
-                    self.round_target_profit,
-                ):
-                    logger.info(
-                        "🎯 Early Exit activado: PnL $%.2f >= %.0f%% del target",
-                        current_pnl,
-                        self.early_exit_threshold * 100,
-                    )
-                    await self._finalize_round("EARLY_EXIT_PROFIT_THRESHOLD")
-                    await self._initialize_new_round()
-                    return
-
-            if self.recovery_calculator.should_activate_trailing_stop(
-                current_pnl, self.max_round_pnl
+            # Early-exit / trailing siguen aquí, pero el finally garantiza que
+            # SL/TP globales se evalúan incluso si estas ramas hacen `return`.
+            if self.use_early_exit and self.recovery_calculator.should_close_round_early(
+                current_pnl, self.round_target_profit
             ):
-                logger.warning(
-                    "📉 Trailing Stop Activado: PnL cayó de $%.2f a $%.2f",
-                    self.max_round_pnl,
-                    current_pnl,
-                )
+                logger.info("🎯 Early Exit activado: PnL $%.2f >= %.0f%% del target",
+                            current_pnl, self.early_exit_threshold * 100)
+                await self._finalize_round("EARLY_EXIT_PROFIT_THRESHOLD")
+                await self._initialize_new_round()
+                return
+
+            if self.recovery_calculator.should_activate_trailing_stop(current_pnl, self.max_round_pnl):
+                logger.warning("📉 Trailing Stop Activado: PnL cayó de $%.2f a $%.2f",
+                            self.max_round_pnl, current_pnl)
                 await self._finalize_round("TRAILING_STOP_ACTIVATED")
                 await self._initialize_new_round()
                 return
 
             await self._evaluate_round_completion()
 
-            balance = await self._trading_client.get_balance()
-            if self.take_profit is not None and balance.balance >= self.take_profit:
-                logger.info("🎯 Take Profit alcanzado")
-                self._is_running = False
-            elif self.stop_loss is not None and balance.balance <= self.stop_loss:
-                logger.info("🛑 Stop Loss alcanzado")
-                self._is_running = False
-            elif balance.balance < 0.35:
-                logger.error("💸 Balance insuficiente")
-                self._is_running = False
-
             if should_activate_cooldown:
                 self._in_cooldown = True
                 self._cooldown_signals_omitted = 0
-                logger.info(
-                    "⏸️ Cooldown activado: Próximas %d señales serán omitidas",
-                    self._cooldown_omissions,
-                )
+                logger.info("⏸️ Cooldown activado: Próximas %d señales serán omitidas",
+                            self._cooldown_omissions)
 
         except DerivConnectionError as e:
             logger.error("🔌 Error de conexión durante trade: %s", e)
-
         except DerivAPIError as e:
             logger.error("❌ Error de API durante trade: %s", e)
-
         except Exception as e:
             logger.error("❌ Error inesperado en trade: %s", e, exc_info=True)
+        finally:
+            # Evaluación post-trade de límites globales: SIEMPRE, pero solo si hubo liquidación real.
+            # Envuelto en try/except para que un fallo aquí NO enmascare la excepción original del try.
+            if settled:
+                try:
+                    await self._post_trade_limit_check()
+                except Exception as exc:
+                    logger.error("❌ Fallo en chequeo post-trade de límites: %s", exc, exc_info=True)
+
+
+    async def _post_trade_limit_check(self) -> None:
+        """Chequeo post-liquidación a prueba de microcortes.
+        
+        Intenta leer el balance con un reintento. Si no puede, marca la parada como
+        pendiente para que se reevalúe en el próximo tick (evita dejar el chequeo
+        supeditado a la aparición de una nueva señal).
+        """
+        balance_resp = await self._get_balance_with_retry(attempts=2, backoff=1.0)
+        if balance_resp is None:
+            self._limits_check_pending = True
+            logger.warning(
+                "⚠️ Balance no disponible post-trade; chequeo de SL/TP pendiente hasta el próximo tick"
+            )
+            return
+
+        # Si se alcanza el límite, _halt es idempotente y dispara stop() en background.
+        await self._check_global_limits(float(balance_resp.balance), context="post-trade")
+
+        # Reevaluación de cheques pendientes (de microcortes anteriores).
+        if self._limits_check_pending and balance_resp is not None:
+            self._limits_check_pending = False
+            
+
+    async def _get_balance_with_retry(
+        self, attempts: int = 2, backoff: float = 1.0
+    ) -> Balance | None:
+        """Lee el balance del broker con reintento y re-conexión si hace falta.
+        
+        Devuelve None si todos los intentos fallan (el caller decide cómo proceder).
+        """
+        for i in range(attempts):
+            try:
+                if not self._trading_client.is_connection_stable:
+                    await self._ensure_trading_connection(timeout=10.0)
+                return await self._trading_client.get_balance()
+            except (DerivConnectionError, DerivAPIError) as e:
+                logger.warning("get_balance intento %d/%d falló: %s", i + 1, attempts, e)
+                if i < attempts - 1:
+                    await asyncio.sleep(backoff)
+            except Exception as e:
+                logger.error("get_balance fallo inesperado: %s", e)
+                return None
+        return None
+
 
     async def _evaluate_round_completion(self) -> None:
         """Cierra la ronda actual y prepara una nueva si se cumple target_wins, max_trades o estado no ACTIVE."""
@@ -1373,24 +1430,52 @@ class TradingEngine:
                 logger.error("Error en health check: %s", exc, exc_info=True)
 
     async def stop(self) -> None:
-        """Detiene el motor y limpia recursos."""
-        if self._is_running:
-            self._is_running = False
-            self._shutdown_event.set()
-            logger.info("⏹️ Deteniendo TradingEngine...")
+        """Detiene el motor y limpia recursos. Idempotente y a prueba de auto-await.
+        
+        - Idempotencia: se ejecuta exactamente una vez, sin importar cuántos callers
+        lo invoquen concurrentemente (`_stopped` es un latch).
+        - Auto-await: excluye la tarea actual de `asyncio.wait(self._active_trades)`
+        para evitar ciclo (tarea A espera stop() y stop() espera tarea A).
+        """
+        if self._stopped:
+            return
+        self._stopped = True
 
-            if self._optimizer_task and not self._optimizer_task.done():
-                self._optimizer_task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await self._optimizer_task
+        self._is_running = False
+        self._shutdown_event.set()
+        logger.info("⏹️ Deteniendo TradingEngine...")
 
-            if self._active_trades:
-                logger.info("⏳ Esperando %d trades activos...", len(self._active_trades))
-                await asyncio.wait(self._active_trades, timeout=30.0)
+        # Cancelar optimizador si está corriendo.
+        if self._optimizer_task and not self._optimizer_task.done():
+            self._optimizer_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._optimizer_task
 
-            if self._has_active_round_state():
-                await self._finalize_round("SESSION_STOP")
+        # Esperar trades activos EXCEPTO la tarea actual (auto-await protection).
+        current = asyncio.current_task()
+        pending = {t for t in self._active_trades if t is not current and not t.done()}
+        if pending:
+            logger.info("⏳ Esperando %d trades activos...", len(pending))
+            done, still = await asyncio.wait(pending, timeout=30.0)
+            if still:
+                logger.warning(
+                    "⚠️ %d trades no completaron en 30s; los contratos quedan abiertos "
+                    "en el broker (reconciliar al próximo arranque).",
+                    len(still),
+                )
 
+        # Cerrar ronda en memoria/DB si había una activa.
+        if self._has_active_round_state():
+            await self._finalize_round("SESSION_STOP")
+
+        # Desconectar clientes (los contratos ya no son cancelables desde el bot).
+        try:
             await self._market_data_client.disconnect()
+        except Exception as e:
+            logger.warning("⚠️ Error desconectando MarketDataClient: %s", e)
+        try:
             await self._trading_client.disconnect()
-            logger.info("✅ Motor detenido correctamente")
+        except Exception as e:
+            logger.warning("⚠️ Error desconectando TradingClient: %s", e)
+
+        logger.info("✅ Motor detenido correctamente")

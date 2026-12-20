@@ -3,3 +3,5 @@ strategies:
     min_prefix_samples: 8
   experimental:
     momentum_ticks: 8
+  rise_fall_montecarlo:
+    rng_seed: 42
