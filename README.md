@@ -1,5 +1,4 @@
 # d-automata
-# d-automata
 
 Bot de trading automatizado para Deriv (CLI + WebSockets) con backtesting determinista, gestión de capital por rondas y análisis avanzado de métricas.
 
@@ -50,6 +49,9 @@ uv sync --group dev  # Incluye pytest para pruebas
 # 3. Configurar variables de entorno
 cp .env-example .env
 # Edita .env con tus credenciales de Deriv y CouchDB
+```
+
+---
 
 ## 📚 Documentación Avanzada
 
