@@ -37,14 +37,8 @@ def _get_alias(canonical: str) -> str | None:
 
 def _resolve_strategy(value: str) -> str:
     """Resuelve atajos (aliases) a nombres canónicos y valida contra el registro."""
-    aliases = {
-        "shannon": "shannon_entropy", 
-        "zscore": "z_score_reversion",
-        "squeeze": "volatility_squeeze", 
-        "imbalance": "tick_imbalance",
-    }
     # Normaliza a minúsculas y resuelve el alias si existe
-    canonical = aliases.get(value.lower(), value.lower())
+    canonical = STRATEGY_ALIASES.get(value.lower(), value.lower())
     
     if canonical not in STRATEGY_REGISTRY:
         raise argparse.ArgumentTypeError(
@@ -127,7 +121,13 @@ def run(args: argparse.Namespace) -> None:
         print("-" * 60)
         print("💡 Consejo: Puedes usar el nombre completo o el atajo en el parámetro --strategy.\n")
         sys.exit(0)  # Termina el programa exitosamente aquí
-        
+
+    if not args.ticks_file and args.fetch is None:
+        raise SystemExit(
+            "❌ Falta la fuente de datos: usa --fetch N (API Deriv) o --ticks-file RUTA (JSONL/CSV).\n"
+            "   Ejemplo: dauto backtest --symbol 1HZ100V --strategy squeeze --profile v100 --fetch 5000"
+        )
+
     key = args.strategy  
     overrides = _parse_overrides(args.param)
 

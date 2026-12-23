@@ -32,8 +32,8 @@ class RiskConfig(BaseModel):
     max_trades: int = Field(default=2, ge=1, le=10)
     target_wins: int = Field(default=1, ge=1)
     min_bet: float = Field(default=0.35, gt=0)
-    take_profit: Optional[float] = None
-    stop_loss: Optional[float] = Field(default=None, ge=0)
+    take_profit: Optional[float] = Field(default=None, description="Take profit global")
+    stop_loss: Optional[float] = Field(default=None, ge=0, description="Stop loss global")
     max_concurrent_trades: int = Field(default=1, ge=1, le=10)
 
     use_early_exit: bool = False

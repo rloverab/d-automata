@@ -23,11 +23,11 @@ dependencies = [
     "jsmin>=3.0.1",
     "couchdb3>=3.5.0",
     "websockets>=17.4",
-    "derivpy@git+https://github.com/rloverab/derivpy.git@develop",
+    "derivpy@git+https://github.com/rloverab/derivpy.git@refactor/stabilization-v1",
 ]
 
 # Grupo de desarrollo (PEP 735; uv / pip>=25.1).
-[dependency-groups]
+[project.optional-dependencies]
 dev = ["pytest>=9.2.0"]
 
 [tool.pytest.ini_options]

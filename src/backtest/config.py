@@ -6,10 +6,12 @@ from typing import Optional
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from config.engine_config import RiskConfig
+
 logger = logging.getLogger(__name__)
 
 
-class BacktestConfig(BaseModel):
+class BacktestConfig(RiskConfig):
     """Parámetros de una corrida. Refleja los campos equivalentes de TradingEngine."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -21,6 +23,10 @@ class BacktestConfig(BaseModel):
     payout_pct: float = Field(default=90.5, gt=0)
     warmup_ticks: int = Field(default=50, ge=0)
     max_buffer_size: int = Field(default=3600, ge=50)
+
+    initial_balance: float = Field(default=10000.0)
+    fetch_count: int = Field(default=5000)
+    rng_seed: int = Field(default=42)
 
     initial_capital: float = Field(default=100.0, gt=0)
     round_allocation: float = Field(default=15.0, gt=0)

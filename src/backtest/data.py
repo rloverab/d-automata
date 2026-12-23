@@ -6,7 +6,7 @@ import csv
 import logging
 import math
 from pathlib import Path
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 from derivpy import Tick
 
@@ -73,7 +73,13 @@ def load_ticks_file(filepath: str | Path) -> List[Tick]:
     raise ValueError(f"Extensión no soportada: {p.suffix}")
 
 
-async def fetch_ticks(symbol: str, count: int = 5000, pause: float = 0.3) -> List[Tick]:
+async def fetch_ticks(symbol: str, count: Optional[int] = 5000, pause: float = 0.3) -> List[Tick]:
+    """Descarga hasta `count` ticks. None => default 5000 (defensa ante CLIs que pasan None)."""
+    if count is None:
+        count = 5000
+    if count < 1:
+        raise ValueError(f"count debe ser >= 1 (recibido: {count})")
+    
     from derivpy import MarketDataClient
     client = MarketDataClient()
     try:
@@ -84,14 +90,14 @@ async def fetch_ticks(symbol: str, count: int = 5000, pause: float = 0.3) -> Lis
             end = "latest"
             for _ in range(batches):
                 batch_size = min(1000, count - len(all_ticks))
-                ts, _ = await client.ticks_history(symbol=symbol, count=batch_size, end=end)
+                ts, _ = await client.get_ticks(symbol=symbol, count=batch_size, end=end)
                 if not ts:
                     break
                 all_ticks = ts + all_ticks
                 end = ts[0].epoch - 1
                 await asyncio.sleep(pause)
         else:
-            all_ticks, _ = await client.ticks_history(symbol=symbol, count=count)
+            all_ticks, _ = await client.get_ticks(symbol=symbol, count=count)
         return sorted(all_ticks, key=lambda t: t.epoch)
     finally:
         await client.disconnect()

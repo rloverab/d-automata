@@ -40,7 +40,8 @@ def run_sweep(ticks: List[Tick], strategy_factory: StrategyFactory, base_config:
             ))
     valid = [r for r in rows if r.error is None]
     best = max(valid, key=lambda r: r.net_pnl) if valid else None
-    return SweepReport(strategy=type(strategy_factory()).__name__, symbol=base_config.symbol,
+    strategy_name = strategy_factory.__name__
+    return SweepReport(strategy=strategy_name, symbol=base_config.symbol,
                        n_ticks=len(ticks), rows=rows, best_by_net_pnl=best)
 
 

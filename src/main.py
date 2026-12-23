@@ -19,6 +19,8 @@ from typing import Literal
 
 from derivpy import RestClient
 from derivpy.reconnection import ReconnectionMode
+from pydantic import ValidationError
+import yaml
 
 from config.config import settings
 from core.engine import TradingEngine
@@ -349,9 +351,24 @@ def main() -> None:
     except KeyboardInterrupt:
         logger.info("Aplicación detenida manualmente por el usuario.")
         sys.exit(0)
+    # --- ERRORES ESPERADOS (Validación, Uso, Configuración) ---
+    except SystemExit:
+        raise  # Dejar que argparse o validaciones propias manejen su propia salida
+    except ValidationError as e:
+        logger.error("Error de validación en la configuración:\n%s", e)
+        sys.exit(2)  # Código estándar para error de configuración/uso
+    except yaml.YAMLError as e:
+        logger.error("El archivo de configuración YAML tiene un formato inválido: %s", e)
+        sys.exit(2)
+    except ValueError as e:
+        logger.error("Parámetro inválido proporcionado: %s", e)
+        sys.exit(2)
+        
+    # --- ERRORES INESPERADOS (Bugs, Fallos de Red, Lógica) ---
     except Exception as e:
-        logger.critical("Error no manejado: %s", e, exc_info=True)
-        sys.exit(1)
+        # Aquí SÍ usamos CRITICAL y mostramos el traceback completo para debugging
+        logger.critical("Error no manejado en el núcleo de la aplicación", exc_info=True)
+        sys.exit(1)  # Código estándar para fallo interno del programa
 
 
 if __name__ == "__main__":
