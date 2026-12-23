@@ -18,9 +18,15 @@ StrategyFactory = Callable[[], Strategy]
 FiltersFactory = Callable[[], List[Filter]]
 
 
-def run_sweep(ticks: List[Tick], strategy_factory: StrategyFactory, base_config: BacktestConfig,
-              durations: Sequence[int], inverted_options: Sequence[bool] = (False,),
-              filters_factory: Optional[FiltersFactory] = None) -> SweepReport:
+def run_sweep(
+    ticks: List[Tick], 
+    strategy_factory: StrategyFactory, 
+    base_config: BacktestConfig,
+    durations: Sequence[int], 
+    inverted_options: Sequence[bool] = (False,),
+    filters_factory: Optional[FiltersFactory] = None,
+    strategy_name: str = "unknown"
+) -> SweepReport:
     """Cada corrida recibe estrategia/filtros/motor NUEVOS: sin fuga de estado entre runs."""
     rows: List[SweepRow] = []
     for duration in durations:
@@ -40,7 +46,6 @@ def run_sweep(ticks: List[Tick], strategy_factory: StrategyFactory, base_config:
             ))
     valid = [r for r in rows if r.error is None]
     best = max(valid, key=lambda r: r.net_pnl) if valid else None
-    strategy_name = strategy_factory.__name__
     return SweepReport(strategy=strategy_name, symbol=base_config.symbol,
                        n_ticks=len(ticks), rows=rows, best_by_net_pnl=best)
 

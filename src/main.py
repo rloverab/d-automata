@@ -363,6 +363,9 @@ def main() -> None:
     except ValueError as e:
         logger.error("Parámetro inválido proporcionado: %s", e)
         sys.exit(2)
+    except RuntimeError as e:
+        logger.error("Error de configuración: %s", e)  # <-- Captura los errores de load_risk_config / load_strategy
+        sys.exit(2)
         
     # --- ERRORES INESPERADOS (Bugs, Fallos de Red, Lógica) ---
     except Exception as e:

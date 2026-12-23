@@ -60,8 +60,10 @@ class RiskConfig(BaseModel):
             raise ValueError("payout_pct debe estar en (0, 100]")
         if self.target_wins > self.max_trades:
             raise ValueError("target_wins no puede exceder max_trades")
+        if self.stop_loss is not None and self.stop_loss >= self.initial_capital:
+            raise ValueError(f"stop_loss ({self.stop_loss}) debe ser estrictamente menor que initial_capital ({self.initial_capital})")
         if self.round_allocation > self.initial_capital:
-            raise ValueError("round_allocation no puede exceder initial_capital")
+            raise ValueError(f"round_allocation ({self.round_allocation}) no puede exceder initial_capital ({self.initial_capital})")
         return self
 
 

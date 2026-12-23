@@ -128,7 +128,7 @@ def run(args: argparse.Namespace) -> None:
             "   Ejemplo: dauto backtest --symbol 1HZ100V --strategy squeeze --profile v100 --fetch 5000"
         )
 
-    key = args.strategy  
+    key = args.strategy
     overrides = _parse_overrides(args.param)
 
     def factory():
@@ -161,7 +161,14 @@ def run(args: argparse.Namespace) -> None:
         export_run(report, out_dir, f"{key}_dur{durations[0]}")
         print(json.dumps(report.performance.model_dump(), indent=2))
     else:
-        sweep = run_sweep(ticks, factory, cfg, durations=durations, inverted_options=(cfg.inverted_signal,))
+        sweep = run_sweep(
+            ticks, 
+            factory, 
+            cfg, 
+            durations=durations, 
+            inverted_options=(cfg.inverted_signal,),
+            strategy_name=key
+        )
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / "sweep.json").write_text(sweep.model_dump_json(indent=2), encoding="utf-8")
         for row in sweep.rows:
