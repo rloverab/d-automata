@@ -5,3 +5,4 @@ logs/
 *.csv
 *.json
 /exports
+.vscode/

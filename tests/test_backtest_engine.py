@@ -1,9 +1,9 @@
 import pytest
 from derivpy import Tick
-from core.models import Signal
-from strategies.base import Strategy
-from backtest import BacktestConfig, BacktestEngine, run_sweep, prepare_ticks
-from backtest.data import load_ticks_jsonl
+from dautomata.core.models import Signal
+from dautomata.strategies.base import Strategy
+from dautomata.backtest import BacktestConfig, BacktestEngine, run_sweep, prepare_ticks
+from dautomata.backtest.data import load_ticks_jsonl
 
 E0 = 1_700_000_000
 

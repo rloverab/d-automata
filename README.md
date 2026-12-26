@@ -31,20 +31,16 @@ Bot de trading automatizado para Deriv (CLI + WebSockets) con backtesting determ
 
 ## 🛠️ Instalación
 
-Se recomienda usar [`uv`](https://docs.astral.sh/uv/) para una gestión de dependencias rápida y fiable, aunque `pip` también funciona.
-
 ```bash
 # 1. Clonar el repositorio y entrar en la carpeta
 git clone https://github.com/rloverab/d-automata.git
 cd d-automata
-git checkout develop
+python -m venv .venv && .venv\Scripts\activate   # Windows
+pip install -e ".[dev]"
+cp .env-example .env   # edita credenciales Deriv/CouchDB
 
-# 2. Instalar dependencias (con uv)
-uv sync
-uv sync --group dev  # Incluye pytest para pruebas
-
-# Alternativa con pip:
-# pip install -e ".[dev]"
+# 2. Instalar dependencias
+pip install -e ".[dev]"
 
 # 3. Configurar variables de entorno
 cp .env-example .env
@@ -52,6 +48,20 @@ cp .env-example .env
 ```
 
 ---
+
+## Tests
+
+```bash
+python -m pytest -v
+```
+
+---
+
+```bash
+dauto --help            # o: python -m dautomata --help
+```
+
+## CLI
 
 ## 📚 Documentación Avanzada
 

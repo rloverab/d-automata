@@ -3,11 +3,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from config.engine_config import RiskConfig
-from core import engine as engine_mod
-from core.engine import TradingEngine
+from dautomata.config.risk_config import RiskConfig
+from dautomata.core import engine as engine_mod
+from dautomata.core.engine import TradingEngine
 from derivpy.reconnection import ReconnectionMode
-from strategies.base import Strategy
+from dautomata.strategies.base import Strategy
 
 
 class _DummyStrategy(Strategy):

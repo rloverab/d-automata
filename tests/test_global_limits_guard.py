@@ -1,5 +1,5 @@
 import pytest
-from risk.global_limits import GlobalLimitsGuard, LimitsAction
+from dautomata.risk.global_limits import GlobalLimitsGuard, LimitsAction
 
 BASE = dict(take_profit=10040.0, stop_loss=9960.0, min_bet=0.35, round_allocation=40.0)
 

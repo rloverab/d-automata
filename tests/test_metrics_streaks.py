@@ -9,9 +9,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from metrics import cli as metrics_cli
-from metrics.exporter import MetricsExporter
-from metrics.streaks import (
+from dautomata.metrics import cli as metrics_cli
+from dautomata.metrics.exporter import MetricsExporter
+from dautomata.metrics.streaks import (
     TradePoint,
     analyze,
     compute_runs,

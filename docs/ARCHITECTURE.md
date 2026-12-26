@@ -19,5 +19,13 @@ Para evitar que el bot siga operando tras tocar un Stop Loss o Take Profit globa
 2. **Prevención**: El método `_can_execute_trade()` verifica las banderas de parada antes de permitir cualquier nueva señal.
 3. **Terminación**: `_halt()` establece `_is_running = False`, activa `_shutdown_event` y lanza `stop()` como una tarea en segundo plano, garantizando que los contratos en curso se liquiden y la ronda se cierre con el estado `SESSION_STOP` antes de desconectar los WebSockets.
 
+### 3.1 Límites globales y Trailing (fuente única)
+`GlobalLimitsGuard` (risk/global_limits.py) es la única fuente de SL/TP, compartida por TradingEngine y BacktestEngine (paridad estructural).
+`evaluate(balance)` desplaza primero los límites (trailing multi-paso, idempotente por nivel) y luego clasifica. El vivo serializa con asyncio.Lock; el backtest es single-thread. Al tocar TP con trailing activo, los límites se re-escalan y el motor continúa; sin trailing, dispara _halt(reason).
+
+### 3.2 Colaboradores (Fase 2)
+- RoundManager: dueño único del estado de ronda (capital, resultados, _current_round). El motor delega vía wrappers y properties de compatibilidad.
+- TradeExecutor: place→watch→settle→account. Invariante: el finally evalúa SL/TP post-trade SIEMPRE que settled=True (cubre early-exit/trailing/microcortes).
+
 ## 4. Concurrencia
 Aunque el motor soporta `max_concurrent_trades > 1`, se recomienda encarecidamente mantenerlo en `1` para instrumentos de alta frecuencia (1HZ). La concurrencia introduce complejidad en el cálculo del PnL no realizado y aumenta el riesgo de slippage o condiciones de carrera en la evaluación de límites de capital.
