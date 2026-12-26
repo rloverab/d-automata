@@ -15,20 +15,21 @@ from uuid import uuid4
 from derivpy import MarketDataClient, OpenContract, Tick, TradingClient, Balance
 from derivpy.exceptions import DerivAPIError, DerivConnectionError
 from derivpy.reconnection import ReconnectionConfig, ReconnectionEvent, ReconnectionMode
-from websockets import ConnectionClosedError, ConnectionClosedOK
 
 from config.config import settings
 from config.strategies_config import load_strategy
 from config.engine_config import RiskConfig, load_risk_config
 from core.models import Signal
+from core.round_manager import RoundManager
 from db.manager import create_manager_from_settings
-from db.models import RoundRecord, TradeRecord
+from db.models import TradeRecord
 from db.round_store import RoundStore
 from db.trade_store import TradeStore
 from inverter.loss_streak_inverter import LossStreakInverter
 from optimizer.duration_optimizer import DurationOptimizer, OptimizerWeights
 from risk.recovery_matrix_calculator import RecoveryMatrixCalculator, TradeResult
 from risk.global_limits import GlobalLimitsGuard, LimitsAction
+from core.trade_executor import TradeExecutor
 from filters.base import Filter
 from filters.factory import load_filters
 from strategies.base import Strategy
@@ -88,8 +89,6 @@ class TradingEngine:
         self.persist_rounds = persist_rounds
         self.round_store = RoundStore(db_name=settings.DB_NAME, manager=self._db_manager)
         self.trade_store = TradeStore(db_name=settings.DB_NAME, manager=self._db_manager)
-        self._current_round: Optional[RoundRecord] = None
-        self._memory_round_id: Optional[str] = None
         self._db_lock = asyncio.Lock()
 
         # Modo de reconexión global
@@ -119,10 +118,8 @@ class TradingEngine:
         self.max_trades = risk.max_trades
         self.target_wins = risk.target_wins
         self.min_bet = risk.min_bet
-        self.trade_results = deque(maxlen=self.max_trades)
         self.initial_capital = risk.initial_capital
         self.round_allocation = risk.round_allocation
-        self.remaining_capital: float = 0.0
         self._limits_guard = GlobalLimitsGuard(
             take_profit=risk.take_profit,
             stop_loss=risk.stop_loss,
@@ -136,7 +133,6 @@ class TradingEngine:
         self.early_exit_threshold = risk.early_exit_threshold
         self.use_trailing_stop = risk.use_trailing_stop
         self.trailing_stop_pct = risk.trailing_stop_pct
-        self.round_target_profit: float = 0.0
 
         self.recovery_calculator = RecoveryMatrixCalculator(
             payout_pct=self.payout_pct,
@@ -149,14 +145,23 @@ class TradingEngine:
             trailing_stop_pct=self.trailing_stop_pct,
         )
 
+        self.round_manager = RoundManager(
+            balance_fetcher=self._fetch_balance_float,
+            limits_check=self._check_global_limits,
+            recovery_calculator=self.recovery_calculator,
+            round_allocation=self.round_allocation,
+            max_trades=self.max_trades,
+            persist_rounds=self.persist_rounds,
+            round_store=self.round_store if self.persist_rounds else None,
+            db_lock=self._db_lock,
+            metadata=self._round_metadata,
+        )
+
         # Estado
         self.last_update: Optional[Tick] = None
         self._active_trades: set[asyncio.Task] = set()
         self._max_concurrent_trades = risk.max_concurrent_trades
         self._concurrency_warning_logged = False
-
-        self.initial_round_capital: float = 0.0
-        self.max_round_pnl: float = 0.0
 
         # Cooldown por losses consecutivos
         self._use_cooldown = risk.use_cooldown
@@ -209,16 +214,69 @@ class TradingEngine:
             reset_on_flip=self._streak_inversion_reset_on_flip,
         )
 
-        self.session_start_balance: float = 0.0
+        self.trade_executor = TradeExecutor(host=self)
 
     @property
     def take_profit(self) -> Optional[float]:
         """Límite vigente (delegado al guard; compatibilidad con tests/consumidores)."""
         return self._limits_guard.take_profit
-
     @property
     def stop_loss(self) -> Optional[float]:
         return self._limits_guard.stop_loss
+
+    @property
+    def remaining_capital(self): return self.round_manager.remaining_capital
+    @remaining_capital.setter
+    def remaining_capital(self, v): self.round_manager.remaining_capital = v
+
+    @property
+    def initial_round_capital(self): return self.round_manager.initial_round_capital
+    @initial_round_capital.setter
+    def initial_round_capital(self, v): self.round_manager.initial_round_capital = v
+
+    @property
+    def max_round_pnl(self): return self.round_manager.max_round_pnl
+    @max_round_pnl.setter
+    def max_round_pnl(self, v): self.round_manager.max_round_pnl = v
+
+    @property
+    def round_target_profit(self): return self.round_manager.round_target_profit
+    @round_target_profit.setter
+    def round_target_profit(self, v): self.round_manager.round_target_profit = v
+
+    @property
+    def session_start_balance(self): return self.round_manager.session_start_balance
+    @session_start_balance.setter
+    def session_start_balance(self, v): self.round_manager.session_start_balance = v
+
+    @property
+    def _memory_round_id(self): return self.round_manager._memory_round_id
+    @_memory_round_id.setter
+    def _memory_round_id(self, v): self.round_manager._memory_round_id = v
+
+    @property
+    def _current_round(self): return self.round_manager._current_round
+    @_current_round.setter
+    def _current_round(self, v): self.round_manager._current_round = v
+
+    @property
+    def trade_results(self): return self.round_manager.trade_results
+
+    # --- helpers de inyección ---
+    async def _fetch_balance_float(self) -> float:
+        return float((await self._trading_client.get_balance()).balance)
+
+    def _round_metadata(self) -> dict:
+        return dict(symbol=self.symbol, strategy=type(self.strategy).__name__,
+                    duration_ticks=int(self.duration), inverted_signal=bool(self._inverted_signal),
+                    max_trades=int(self.max_trades), target_wins=int(self.target_wins),
+                    payout_pct=float(self.payout_pct))
+
+    # --- wrappers de delegación ---
+    async def _prepare_startup_round(self): return await self.round_manager.prepare_startup()
+    async def _initialize_new_round(self):  return await self.round_manager.initialize_new()
+    async def _finalize_round(self, reason): await self.round_manager.finalize(reason)
+    def _has_active_round_state(self):      return self.round_manager.has_active()
 
     async def start(self) -> None:
         """Inicia el motor con arquitectura producer-consumer."""
@@ -332,38 +390,7 @@ class TradingEngine:
         finally:
             await self.stop()
 
-    async def _prepare_startup_round(self) -> bool:
-        """Prepara el estado en memoria desde cero al iniciar; si persist_rounds=True, cierra huérfanas."""
-        if self.persist_rounds:
-            try:
-                closed_orphans = await asyncio.to_thread(
-                    self.round_store.close_all_active_rounds, "ORPHAN_ON_STARTUP"
-                )
-                if closed_orphans > 0:
-                    logger.warning("🧹 Cerradas %d rondas activas previas al iniciar", closed_orphans)
-            except Exception as exc:
-                logger.error("❌ Error limpiando rondas huérfanas al iniciar: %s", exc)
-
-        balance_resp = await self._trading_client.get_balance()
-        current_total_balance = float(balance_resp.balance)
-
-        if self.session_start_balance == 0.0:
-            self.session_start_balance = current_total_balance
-
-        # Fuente única de SL/TP globales (incluye Trailing Global Limits en el arranque)
-        if await self._check_global_limits(current_total_balance, context="startup"):
-            return False
-
-        self.initial_round_capital = min(self.round_allocation, current_total_balance)
-        self.remaining_capital = self.initial_round_capital
-        self.trade_results.clear()
-        self.max_round_pnl = 0.0
-        self.round_target_profit = self.recovery_calculator.get_round_target_profit(
-            initial_round_capital=self.initial_round_capital
-        )
-        self._current_round = None
-        self._memory_round_id = None
-        return True
+    
 
     async def _tick_producer(self) -> None:
         """
@@ -692,11 +719,7 @@ class TradingEngine:
             except Exception as e:
                 logger.error("❌ Error en consumer: %s", e, exc_info=True)
                 await asyncio.sleep(1.0)
-
-    def _has_active_round_state(self) -> bool:
-        if self.persist_rounds:
-            return self._current_round is not None
-        return self._memory_round_id is not None
+    
 
     async def _execute_cooldown_for_signal(
         self, signal: Signal, seconds_per_tick: float = 1.0
@@ -760,200 +783,8 @@ class TradingEngine:
     async def _execute_trade(self, signal: Signal, bet) -> None:
         """Wrapper: marca el cliente como ocupado para que la rotación espere al trade."""
         async with self._trading_client.trading_section():
-            await self._execute_trade_inner(signal, bet)
+            await self.trade_executor.execute(signal, bet)
 
-    async def _execute_trade_inner(self, signal: Signal, bet) -> None:
-        """Ejecuta un trade delegando la reconexión al gestor único de TradingClient.
-        
-        Contrato: tras cualquier salida (normal, return temprano, excepción capturada),
-        el `finally` evalúa SL/TP globales SIEMPRE que el trade haya liquidado con éxito
-        (self.settled = True). Esto garantiza que un SL/TP alcanzado detenga el motor
-        incluso en rutas de early-exit, trailing-stop o microcortes de red.
-        """
-        settled = False  # True solo si se contabilizó el resultado del contrato
-        try:
-            logger.info(
-                "💼 Ejecutando trade: %s @ %s | Invertida: %s",
-                signal.direction,
-                bet["next_bet"],
-                "si" if self._inverted_signal else "no",
-            )
-
-            if not await self._ensure_trading_connection(timeout=15.0):
-                logger.error("🔌 No se pudo establecer conexión de trading, abortando trade")
-                return
-
-            stake_amount = float(round(bet["next_bet"], 2))
-
-            try:
-                br = await self._trading_client.trade(
-                    contract_type=signal.direction,
-                    underlying_symbol=self.symbol,
-                    amount=stake_amount,
-                    duration=signal.duration,
-                    duration_unit=signal.duration_unit,
-                )
-            except (ConnectionClosedOK, ConnectionClosedError, DerivConnectionError) as e:
-                logger.warning("🔌 Conexión interrumpida durante trade: %s", e)
-                if not await self._ensure_trading_connection(timeout=20.0):
-                    logger.error("❌ No se pudo restablecer conexión, abortando trade")
-                    return
-                try:
-                    br = await self._trading_client.trade(
-                        contract_type=signal.direction,
-                        underlying_symbol=self.symbol,
-                        amount=stake_amount,
-                        duration=signal.duration,
-                        duration_unit=signal.duration_unit,
-                    )
-                except Exception as retry_error:
-                    logger.error("❌ Error en reintento de trade: %s", retry_error)
-                    return
-
-            max_wait = signal.duration * 2 + 30
-            try:
-                async with asyncio.timeout(max_wait):
-                    async for c in self._trading_client.watch_contract(
-                        br.contract_id, stop_when_closed=False
-                    ):
-                        if c.is_expired and c.status != "open":
-                            break
-            except asyncio.TimeoutError:
-                logger.error("⏱️ Timeout esperando expiración del contrato %s", br.contract_id)
-            except DerivConnectionError as e:
-                logger.warning("🔌 Conexión perdida durante watch_contract: %s", e)
-                await self._ensure_trading_connection(timeout=20.0)
-
-            contract: OpenContract | None = None
-            max_retries = 3
-            for attempt in range(max_retries):
-                try:
-                    await self._ensure_trading_connection(timeout=15.0)
-                    contract = await self._trading_client.get_contract(br.contract_id)
-                    if contract.status != "open":
-                        break
-                    await asyncio.sleep(2.0)
-                except DerivConnectionError:
-                    if attempt < max_retries - 1:
-                        logger.warning("🔄 Retry %d/%d para obtener contrato %s",
-                                    attempt + 1, max_retries, br.contract_id)
-                        await asyncio.sleep(2.0)
-                    else:
-                        logger.error("❌ No se pudo obtener resultado del contrato %s", br.contract_id)
-                        return
-
-            if contract is None:
-                logger.error("❌ Contrato %s sin resultado definitivo", br.contract_id)
-                return
-
-            # --- A partir de aquí, el trade ESTÁ liquidado. ---
-            profit = float(getattr(contract, "profit", 0.0) or 0.0)
-            if profit > 0:
-                result: TradeResult = "win"
-            elif profit < 0:
-                result = "loss"
-            else:
-                result = "draw"
-
-            self.trade_results.append(result)
-            self.remaining_capital += profit
-            settled = True  # ← marca crítica para el finally
-
-            if not self._optimizer_invert_enabled:
-                self._inverted_signal = self.streak_inverter.record_outcome(
-                    outcome=result, current_inverted=self._inverted_signal
-                )
-
-            should_activate_cooldown = False
-            if self._use_cooldown:
-                if result == "loss":
-                    self._consecutive_losses += 1
-                    logger.info("📉 Loss consecutivo #%d", self._consecutive_losses)
-                    if self._consecutive_losses >= self._cooldown_threshold:
-                        logger.warning("⚠️ %d losses consecutivos detectados. Activando cooldown de %d señales.",
-                                    self._consecutive_losses, self._cooldown_omissions)
-                        should_activate_cooldown = True
-                else:
-                    if self._consecutive_losses > 0:
-                        logger.debug("✅ Win detectado. Reseteando contador de losses consecutivos.")
-                    self._consecutive_losses = 0
-
-            current_pnl = self.remaining_capital - self.initial_round_capital
-            if current_pnl > self.max_round_pnl:
-                self.max_round_pnl = current_pnl
-
-            await self._save_trade_to_db(
-                contract=contract, signal=signal, stake=stake_amount,
-                profit=profit, result=result, current_pnl=current_pnl,
-            )
-
-            logger.info("✅ Trade completado: %s | Profit: %.2f | Capital restante: %.2f",
-                        result, profit, self.remaining_capital)
-
-            # Early-exit / trailing siguen aquí, pero el finally garantiza que
-            # SL/TP globales se evalúan incluso si estas ramas hacen `return`.
-            if self.use_early_exit and self.recovery_calculator.should_close_round_early(
-                current_pnl, self.round_target_profit
-            ):
-                logger.info("🎯 Early Exit activado: PnL $%.2f >= %.0f%% del target",
-                            current_pnl, self.early_exit_threshold * 100)
-                await self._finalize_round("EARLY_EXIT_PROFIT_THRESHOLD")
-                await self._initialize_new_round()
-                return
-
-            if self.recovery_calculator.should_activate_trailing_stop(current_pnl, self.max_round_pnl):
-                logger.warning("📉 Trailing Stop Activado: PnL cayó de $%.2f a $%.2f",
-                            self.max_round_pnl, current_pnl)
-                await self._finalize_round("TRAILING_STOP_ACTIVATED")
-                await self._initialize_new_round()
-                return
-
-            await self._evaluate_round_completion()
-
-            if should_activate_cooldown:
-                self._in_cooldown = True
-                self._cooldown_signals_omitted = 0
-                logger.info("⏸️ Cooldown activado: Próximas %d señales serán omitidas",
-                            self._cooldown_omissions)
-
-        except DerivConnectionError as e:
-            logger.error("🔌 Error de conexión durante trade: %s", e)
-        except DerivAPIError as e:
-            logger.error("❌ Error de API durante trade: %s", e)
-        except Exception as e:
-            logger.error("❌ Error inesperado en trade: %s", e, exc_info=True)
-        finally:
-            # Evaluación post-trade de límites globales: SIEMPRE, pero solo si hubo liquidación real.
-            # Envuelto en try/except para que un fallo aquí NO enmascare la excepción original del try.
-            if settled:
-                try:
-                    await self._post_trade_limit_check()
-                except Exception as exc:
-                    logger.error("❌ Fallo en chequeo post-trade de límites: %s", exc, exc_info=True)
-
-
-    async def _post_trade_limit_check(self) -> None:
-        """Chequeo post-liquidación a prueba de microcortes.
-        
-        Intenta leer el balance con un reintento. Si no puede, marca la parada como
-        pendiente para que se reevalúe en el próximo tick (evita dejar el chequeo
-        supeditado a la aparición de una nueva señal).
-        """
-        balance_resp = await self._get_balance_with_retry(attempts=2, backoff=1.0)
-        if balance_resp is None:
-            self._limits_check_pending = True
-            logger.warning(
-                "⚠️ Balance no disponible post-trade; chequeo de SL/TP pendiente hasta el próximo tick"
-            )
-            return
-
-        # Si se alcanza el límite, _halt es idempotente y dispara stop() en background.
-        await self._check_global_limits(float(balance_resp.balance), context="post-trade")
-
-        # Reevaluación de cheques pendientes (de microcortes anteriores).
-        if self._limits_check_pending and balance_resp is not None:
-            self._limits_check_pending = False
-            
 
     async def _get_balance_with_retry(
         self, attempts: int = 2, backoff: float = 1.0
@@ -1164,103 +995,7 @@ class TradingEngine:
 
         return True
 
-    async def _initialize_new_round(self) -> bool:
-        """Consulta el balance real y asigna capital; crea RoundRecord en DB solo si persist_rounds=True."""
-        try:
-            balance_resp = await self._trading_client.get_balance()
-            current_total_balance = float(balance_resp.balance)
-
-            if self.session_start_balance == 0.0:
-                self.session_start_balance = current_total_balance
-
-            # Fuente única de SL/TP globales (incluye Trailing Global Limits en la rotación)
-            if await self._check_global_limits(current_total_balance, context="new-round"):
-                return False
-
-            new_round_capital = min(self.round_allocation, current_total_balance)
-
-            self.initial_round_capital = new_round_capital
-            self.remaining_capital = new_round_capital
-            self.trade_results.clear()
-            self.max_round_pnl = 0.0
-            self._memory_round_id = f"mem-round-{uuid4().hex[:8]}"
-
-            self.round_target_profit = self.recovery_calculator.get_round_target_profit(
-                initial_round_capital=self.initial_round_capital
-            )
-
-            if self.persist_rounds:
-                async with self._db_lock:
-                    round_record = RoundRecord(
-                        symbol=self.symbol,
-                        strategy=type(self.strategy).__name__,
-                        duration_ticks=int(self.duration),
-                        inverted_signal=bool(self._inverted_signal),
-                        max_trades=int(self.max_trades),
-                        target_wins=int(self.target_wins),
-                        payout_pct=float(self.payout_pct),
-                        initial_capital=float(self.initial_round_capital),
-                        round_target_profit=float(self.round_target_profit),
-                        net_pnl=0.0,
-                        max_round_pnl=0.0,
-                        active=True,
-                    )
-                    self._current_round = await asyncio.to_thread(
-                        self.round_store.save_round, round_record
-                    )
-
-            logger.debug(
-                "✅ Nueva ronda [%s] | Asig: $%.2f (disp: $%.2f) | Target: $%.2f",
-                self._current_round.id if self._current_round else self._memory_round_id,
-                self.remaining_capital,
-                current_total_balance,
-                self.round_target_profit,
-            )
-
-            return True
-
-        except Exception as e:
-            logger.error("❌ Error al consultar balance / inicializar ronda: %s", e, exc_info=True)
-            return False
-
-    async def _finalize_round(self, reason: str) -> None:
-        """Limpia estado de ronda en memoria (y cierra en CouchDB solo si persist_rounds=True)."""
-        wins = sum(1 for r in self.trade_results if r == "win")
-        losses = sum(1 for r in self.trade_results if r == "loss")
-        net_round_profit = float(self.remaining_capital - self.initial_round_capital)
-
-        if self.persist_rounds:
-            async with self._db_lock:
-                if self._current_round is not None:
-                    try:
-                        now_dt = datetime.now(UTC)
-                        self._current_round.active = False
-                        self._current_round.close_reason = reason
-                        self._current_round.closed_at = now_dt.isoformat()
-                        self._current_round.final_capital = float(self.remaining_capital)
-                        self._current_round.net_pnl = net_round_profit
-                        self._current_round.max_round_pnl = float(
-                            max(self._current_round.max_round_pnl, self.max_round_pnl)
-                        )
-                        self._current_round.wins = wins
-                        self._current_round.losses = losses
-                        self._current_round.trades_count = len(self.trade_results)
-                        self._current_round.results = list(self.trade_results)
-
-                        await asyncio.to_thread(self.round_store.save_round, self._current_round)
-                    except Exception as exc:
-                        logger.error("❌ Error cerrando ronda en DB: %s", exc, exc_info=True)
-                    finally:
-                        self._current_round = None
-
-        self._memory_round_id = None
-        logger.debug(
-            "Ronda finalizada: %dW / %dL | Motivo: %s | PnL: %.2f",
-            wins,
-            losses,
-            reason,
-            net_round_profit,
-        )
+    
 
     async def _duration_optimizer_loop(self) -> None:
         """Tarea en background que ejecuta el optimizador periódicamente."""
