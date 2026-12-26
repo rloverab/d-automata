@@ -263,9 +263,12 @@ class BacktestEngine:
             old_sl = self.cfg.stop_loss
             old_tp = self.cfg.take_profit
             
-            new_sl = (old_sl + step) if old_sl is not None else None
-            new_tp = old_tp + step
-            
+            new_sl, new_tp = old_sl, old_tp
+            while bal >= new_tp:
+                new_tp += step
+                if new_sl is not None:
+                    new_sl += step
+
             object.__setattr__(self.cfg, "stop_loss", new_sl)
             object.__setattr__(self.cfg, "take_profit", new_tp)
             

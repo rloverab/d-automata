@@ -1,0 +1,132 @@
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+
+from config.engine_config import RiskConfig
+from core import engine as engine_mod
+from core.engine import TradingEngine
+from derivpy.reconnection import ReconnectionMode
+from strategies.base import Strategy
+
+
+class _DummyStrategy(Strategy):
+    def __init__(self):
+        self.config = SimpleNamespace(default_duration=3)
+
+    def get_signal(self, data, duration=10, duration_unit="t", inverted_signal=False, **kw):
+        return None
+
+
+class _FakeTradingClient:
+    def __init__(self, *a, **kw):
+        self._balance = 10000.0
+        self.is_connection_stable = True
+        self.is_reconnecting = False
+    def set_event_callback(self, *a, **kw): pass
+    async def connect(self): pass
+    async def disconnect(self): pass
+    async def get_balance(self):
+        return SimpleNamespace(balance=self._balance)
+
+
+class _FakeMDClient:
+    def __init__(self, *a, **kw):
+        self.is_connection_stable = True
+    def set_event_callback(self, *a, **kw): pass
+    async def connect(self): pass
+    async def disconnect(self): pass
+
+
+class _FakeOptimizer:
+    def __init__(self, *a, **kw):
+        self.evaluate_inversion = False
+
+
+class _FakeDB:
+    def save(self, doc): return (True, doc.get("_id", "x"), "1-rev")
+    def get(self, _id): return None
+
+
+class _FakeManager:
+    def get_db(self, name): return _FakeDB()
+
+
+@pytest.fixture
+def make_engine(monkeypatch):
+    monkeypatch.setattr(engine_mod, "MarketDataClient", _FakeMDClient)
+    monkeypatch.setattr(engine_mod, "TradingClient", _FakeTradingClient)
+    monkeypatch.setattr(engine_mod, "DurationOptimizer", _FakeOptimizer)
+    monkeypatch.setattr(engine_mod, "create_manager_from_settings", lambda cfg: _FakeManager())
+
+    def _make(balance=10000.0, **overrides):
+        params = dict(
+            initial_capital=10000.0, round_allocation=40.0,
+            take_profit=10040.0, stop_loss=9960.0,
+            use_trailing_global_limits=True, trailing_global_step=40.0,
+            max_trades=6, target_wins=1, payout_pct=90.5,
+        )
+        params.update(overrides)
+        eng = TradingEngine(
+            account_id="VRTC0000000", symbol="1HZ100V",
+            mode=ReconnectionMode.STOP_ON_FATAL,
+            strategy=_DummyStrategy(), risk=RiskConfig(**params),
+        )
+        eng._trading_client._balance = balance
+        return eng
+    return _make
+
+
+def test_tp_en_rotacion_desplaza_limites_y_continua(make_engine):
+    """Regresión del bug: win toca TP -> TARGET_WINS -> _initialize_new_round no debe detener."""
+    async def scenario():
+        e = make_engine(balance=10040.30)
+        e._is_running = True
+        e._memory_round_id = "mem-round-test"
+        e.initial_round_capital = 40.0
+        e.remaining_capital = 40.30
+        e.trade_results.append("win")
+        await e._evaluate_round_completion()
+        assert e._is_running is True
+        assert e.take_profit == pytest.approx(10080.0)
+        assert e.stop_loss == pytest.approx(10000.0)
+    asyncio.run(scenario())
+
+
+def test_arranque_sobre_tp_reescala_y_continua(make_engine):
+    async def scenario():
+        e = make_engine(balance=10040.30)
+        assert await e._prepare_startup_round() is True
+        assert e.take_profit == pytest.approx(10080.0)
+        assert e.stop_loss == pytest.approx(10000.0)
+    asyncio.run(scenario())
+
+
+def test_overshoot_desplaza_multiples_escalones(make_engine):
+    async def scenario():
+        e = make_engine(balance=10085.0)
+        e._is_running = True
+        assert await e._check_global_limits(10085.0, context="post-trade") is False
+        assert e.take_profit == pytest.approx(10120.0)
+        assert e.stop_loss == pytest.approx(10040.0)
+        await asyncio.sleep(0)
+    asyncio.run(scenario())
+
+
+def test_sin_trailing_el_tp_detiene(make_engine):
+    async def scenario():
+        e = make_engine(balance=10040.30, use_trailing_global_limits=False)
+        e._is_running = True
+        assert await e._check_global_limits(10040.30, context="post-trade") is True
+        assert e._is_running is False
+        await asyncio.sleep(0)
+    asyncio.run(scenario())
+
+
+def test_stop_loss_global_detiene(make_engine):
+    async def scenario():
+        e = make_engine(balance=9959.0)
+        e._is_running = True
+        assert await e._check_global_limits(9959.0, context="post-trade") is True
+        await asyncio.sleep(0)
+    asyncio.run(scenario())

@@ -70,6 +70,7 @@ class TradingEngine:
         self._shutdown_event = asyncio.Event()
         self._stopped: bool = False
         self._limits_check_pending: bool = False
+        self._limits_lock = asyncio.Lock()
         self._market_data_client = MarketDataClient(reconnection_config=md_config)
         self._trading_client = TradingClient(
             app_id=settings.DERIV_APP_ID,
@@ -333,22 +334,8 @@ class TradingEngine:
         if self.session_start_balance == 0.0:
             self.session_start_balance = current_total_balance
 
-        if self.stop_loss is not None and current_total_balance <= self.stop_loss:
-            logger.critical("🛑 STOP LOSS GLOBAL ALCANZADO. Balance: %s", current_total_balance)
-            self._is_running = False
-            return False
-
-        if self.take_profit is not None and current_total_balance >= self.take_profit:
-            logger.info("🎯 TAKE PROFIT GLOBAL ALCANZADO. Balance: %s", current_total_balance)
-            self._is_running = False
-            return False
-
-        if current_total_balance < self.min_bet:
-            logger.critical(
-                "💀 BALANCE CRÍTICO. Insuficiente para el trade mínimo (%s < 0.35)",
-                current_total_balance,
-            )
-            self._is_running = False
+        # Fuente única de SL/TP globales (incluye Trailing Global Limits en el arranque)
+        if await self._check_global_limits(current_total_balance, context="startup"):
             return False
 
         self.initial_round_capital = min(self.round_allocation, current_total_balance)
@@ -509,39 +496,21 @@ class TradingEngine:
 
 
     async def _check_global_limits(self, balance: float, context: str) -> bool:
-            """Fuente única de SL/TP globales. True => motor detenido por límite.
-            
-            `context` es solo para el log (p.ej. "post-trade", "startup", "new-round").
-            Idempotente: si ya se disparó un halt previo, no hace nada adicional.
-            """
+        """Fuente única de SL/TP globales. True => motor detenido por límite.
+
+        El lock serializa la evaluación entre el consumer (pending-recheck) y
+        los trades concurrentes (post-trade), evitando dobles desplazamientos.
+        """
+        if self._stopped:
+            return True
+
+        async with self._limits_lock:
             if self._stopped:
                 return True
 
             # --- TRAILING GLOBAL LIMITS ---
-            if (self.use_trailing_global_limits 
-                and self.take_profit is not None 
-                and balance >= self.take_profit):
-                
-                step = self.trailing_global_step or self.round_allocation
-                old_sl = self.stop_loss
-                old_tp = self.take_profit
-                
-                # Actualizar límites (RiskConfig es frozen, usamos object.__setattr__)
-                new_sl = (old_sl + step) if old_sl is not None else None
-                new_tp = old_tp + step
-                
-                object.__setattr__(self, "stop_loss", new_sl)
-                object.__setattr__(self, "take_profit", new_tp)
-                
-                logger.info(
-                    "📈 TRAILING GLOBAL LIMITS (%s): Balance %.2f >= TP %.2f. "
-                    "Nuevos límites: SL=%.2f → %.2f | TP=%.2f → %.2f (step=%.2f)",
-                    context, balance, old_tp, old_sl, new_sl, old_tp, new_tp, step
-                )
-                # NOTA: NO retornamos True aquí. El balance superó el TP antiguo,
-                # pero ahora hay un nuevo TP más alto. Continuamos operando.
-            
-            
+            self._shift_global_limits(balance, context)
+
             if self.take_profit is not None and balance >= self.take_profit:
                 logger.info("🎯 TAKE PROFIT GLOBAL (%s). Balance: %.2f", context, balance)
                 await self._halt("GLOBAL_TAKE_PROFIT")
@@ -558,6 +527,41 @@ class TradingEngine:
                 return True
 
             return False
+
+    def _shift_global_limits(self, balance: float, context: str) -> None:
+        """Desplaza SL/TP mientras el balance alcance el TP vigente.
+
+        - Multi-paso: cubre overshoots de apuestas de recuperación con payout alto.
+        - Idempotente: repetir con el mismo balance no vuelve a desplazar.
+        - TradingEngine es una clase normal: basta asignación directa
+          (object.__setattr__ solo era necesario para el RiskConfig frozen).
+        """
+        if not (self.use_trailing_global_limits and self.take_profit is not None):
+            return
+
+        step = self.trailing_global_step or self.round_allocation
+        if step <= 0:                      # trailing_global_step admite 0 (ge=0): evita bucle infinito
+            return
+
+        old_tp, old_sl = self.take_profit, self.stop_loss
+        new_tp, new_sl = old_tp, old_sl
+        while balance >= new_tp:
+            new_tp += step
+            if new_sl is not None:
+                new_sl += step
+
+        if new_tp == old_tp:
+            return
+
+        self.take_profit, self.stop_loss = new_tp, new_sl
+        logger.info(
+            "📈 TRAILING GLOBAL LIMITS (%s): Balance %.2f >= TP %.2f. "
+            "Nuevos límites: SL=%s → %s | TP=%.2f → %.2f (step=%.2f)",
+            context, balance, old_tp,
+            f"{old_sl:.2f}" if old_sl is not None else "None",
+            f"{new_sl:.2f}" if new_sl is not None else "None",
+            old_tp, new_tp, step,
+        )
     
 
     async def _halt(self, reason: str) -> None:
@@ -1193,22 +1197,8 @@ class TradingEngine:
             if self.session_start_balance == 0.0:
                 self.session_start_balance = current_total_balance
 
-            if self.stop_loss is not None and current_total_balance <= self.stop_loss:
-                logger.critical("🛑 STOP LOSS GLOBAL ALCANZADO. Balance: %s", current_total_balance)
-                self._is_running = False
-                return False
-
-            if self.take_profit is not None and current_total_balance >= self.take_profit:
-                logger.info("🎯 TAKE PROFIT GLOBAL ALCANZADO. Balance: %s", current_total_balance)
-                self._is_running = False
-                return False
-
-            if current_total_balance < self.min_bet:
-                logger.critical(
-                    "💀 BALANCE CRÍTICO. Insuficiente para el trade mínimo (%s < 0.35)",
-                    current_total_balance,
-                )
-                self._is_running = False
+            # Fuente única de SL/TP globales (incluye Trailing Global Limits en la rotación)
+            if await self._check_global_limits(current_total_balance, context="new-round"):
                 return False
 
             new_round_capital = min(self.round_allocation, current_total_balance)
