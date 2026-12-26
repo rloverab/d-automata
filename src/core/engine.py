@@ -121,6 +121,8 @@ class TradingEngine:
         self.remaining_capital: float = 0.0
         self.take_profit = risk.take_profit
         self.stop_loss = risk.stop_loss
+        self.use_trailing_global_limits = risk.use_trailing_global_limits
+        self.trailing_global_step = risk.trailing_global_step
 
         self.use_early_exit = risk.use_early_exit
         self.early_exit_threshold = risk.early_exit_threshold
@@ -515,6 +517,31 @@ class TradingEngine:
             if self._stopped:
                 return True
 
+            # --- TRAILING GLOBAL LIMITS ---
+            if (self.use_trailing_global_limits 
+                and self.take_profit is not None 
+                and balance >= self.take_profit):
+                
+                step = self.trailing_global_step or self.round_allocation
+                old_sl = self.stop_loss
+                old_tp = self.take_profit
+                
+                # Actualizar límites (RiskConfig es frozen, usamos object.__setattr__)
+                new_sl = (old_sl + step) if old_sl is not None else None
+                new_tp = old_tp + step
+                
+                object.__setattr__(self, "stop_loss", new_sl)
+                object.__setattr__(self, "take_profit", new_tp)
+                
+                logger.info(
+                    "📈 TRAILING GLOBAL LIMITS (%s): Balance %.2f >= TP %.2f. "
+                    "Nuevos límites: SL=%.2f → %.2f | TP=%.2f → %.2f (step=%.2f)",
+                    context, balance, old_tp, old_sl, new_sl, old_tp, new_tp, step
+                )
+                # NOTA: NO retornamos True aquí. El balance superó el TP antiguo,
+                # pero ahora hay un nuevo TP más alto. Continuamos operando.
+            
+            
             if self.take_profit is not None and balance >= self.take_profit:
                 logger.info("🎯 TAKE PROFIT GLOBAL (%s). Balance: %.2f", context, balance)
                 await self._halt("GLOBAL_TAKE_PROFIT")

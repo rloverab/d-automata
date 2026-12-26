@@ -51,6 +51,16 @@ class RiskConfig(BaseModel):
     cooldown_threshold: int = Field(default=3, ge=1)
     cooldown_omissions: int = Field(default=2, ge=1)
 
+    use_trailing_global_limits: bool = Field(
+        default=False, 
+        description="Activa el desplazamiento de SL/TP globales al alcanzar TP"
+    )
+    trailing_global_step: Optional[float] = Field(
+        default=None, ge=0,
+        description="Monto a desplazar SL/TP cuando se alcanza el TP global. "
+                    "Si None, usa round_allocation como step."
+    )
+
     @model_validator(mode="after")
     def _validate(self) -> "RiskConfig":
         if 0 < self.payout_pct < 1:

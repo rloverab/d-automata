@@ -8,6 +8,8 @@ risk:
   min_bet: 0.35
   take_profit: null
   stop_loss: null
+  use_trailing_global_limits: false
+  trailing_global_step: 40
   max_concurrent_trades: 1
   use_early_exit: false
   early_exit_threshold: 0.7

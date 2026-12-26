@@ -1,0 +1,66 @@
+risk:
+  payout_pct: 90.0
+  initial_capital: 10000.0
+  round_allocation: 15.0
+  max_trades: 3
+  target_wins: 1
+  min_bet: 0.35
+  stop_loss: 9960.0
+  take_profit: 10040.0
+  use_trailing_global_limits: true
+  trailing_global_step: 40
+  max_concurrent_trades: 1
+  use_streak_inversion: false
+  streak_inversion_threshold: 3
+  use_cooldown: false
+  inverted_signal: false
+
+strategies:
+  momentum_pullback_five:
+    momentum_ticks: 7
+    default_duration: 3
+  momentum_pullback_adaptive:
+    impulse_ticks: 5
+    default_duration: 5
+  momentum_pullback_velocity:
+    impulse_ticks: 2
+    min_velocity_ratio: 1.0
+    default_duration: 2
+  z_score_reversion:
+    short_window: 10
+    long_window: 200
+    z_threshold: 2.0
+    require_deceleration: true
+    default_duration: 4
+  volatility_squeeze:
+    long_atr_window: 30
+    compression_ratio: 0.6
+    squeeze_ticks: 3
+    breakout_multiplier: 3.0
+    default_duration: 3
+  tick_imbalance:
+    window: 6
+    imbalance_threshold: 0.6
+    max_efficiency_ratio: 0.6
+    default_duration: 1
+  shannon_entropy:
+    window: 32
+    word_length: 3
+    entropy_threshold: 2.6
+    min_conditional_prob: 0.7
+    min_prefix_samples: 10
+    default_duration: 3
+  rise_fall_montecarlo:
+    window_size: 500
+    threshold: 0.53
+    simulations: 10000
+    rng_seed: null
+    default_duration: 1
+  markov_tick:
+    estimated_window: 1000
+    feature_window: 15
+    prob_threshold: 0.56
+    low_vol_threshold: 0.000153
+    med_vol_threshold: 0.000182
+    reestimate_every_ticks: 200
+    default_duration: 1

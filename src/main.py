@@ -239,6 +239,9 @@ def build_parser() -> argparse.ArgumentParser:
     st = mt_sub.add_parser("streaks", help="Rachas de victorias/derrotas consecutivas (tabla + CSV/JSONL).")
     metrics_cli.add_arguments(st)
 
+    rd = sub.add_parser("reset-demo", help="Restaura el balance de la cuenta DEMO a $10,000.")
+    rd.add_argument("-y", "--yes", action="store_true", help="Omitir confirmación interactiva.")
+
     f = sub.add_parser(
         "fetch", 
         help="Descarga histórico de ticks de Deriv a archivos locales (JSONL/CSV)."
@@ -346,6 +349,25 @@ def main() -> None:
                 init_engine_config()
             else:
                 build_parser().parse_args(["config", "-h"])
+        elif args.command == "reset-demo":
+            if not _confirm_action(
+                "⚠️  Esto restaurará el balance DEMO a $10,000. ¿Continuar?", 
+                assume_yes=args.yes
+            ):
+                logger.info("Operación cancelada.")
+                sys.exit(0)
+            
+            async def _do_reset():
+                rest = RestClient(token=settings.DERIV_TOKEN, app_id=settings.DERIV_APP_ID)
+                accounts = await rest.list_accounts()
+                demo = next((a for a in accounts if a.is_demo), None)
+                if not demo:
+                    logger.error("❌ No se encontró ninguna cuenta DEMO asociada al token.")
+                    sys.exit(1)
+                await rest.reset_demo_balance(demo.account_id)
+                logger.info("✅ Balance DEMO restaurado exitosamente para cuenta %s", demo.account_id)
+            
+            asyncio.run(_do_reset())
         else:
             build_parser().print_help()
     except KeyboardInterrupt:

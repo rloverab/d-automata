@@ -7,6 +7,8 @@ risk:
   min_bet: 0.35
   stop_loss: 9960.0
   take_profit: 10040.0
+  use_trailing_global_limits: true
+  trailing_global_step: 40
   max_concurrent_trades: 1
   use_streak_inversion: false
   use_cooldown: false

@@ -23,7 +23,7 @@ dependencies = [
     "jsmin>=3.0.1",
     "couchdb3>=3.5.0",
     "websockets>=17.4",
-    "derivpy@git+https://github.com/rloverab/derivpy.git@refactor/stabilization-v1",
+    "derivpy@git+https://github.com/rloverab/derivpy.git@develop",
 ]
 
 # Grupo de desarrollo (PEP 735; uv / pip>=25.1).

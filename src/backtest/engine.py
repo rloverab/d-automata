@@ -255,6 +255,25 @@ class BacktestEngine:
         if self._stopped:
             return False
         bal = self.balance if balance is None else balance
+        if (self.cfg.use_trailing_global_limits 
+            and self.cfg.take_profit is not None 
+            and bal >= self.cfg.take_profit):
+            
+            step = self.cfg.trailing_global_step or self.cfg.round_allocation
+            old_sl = self.cfg.stop_loss
+            old_tp = self.cfg.take_profit
+            
+            new_sl = (old_sl + step) if old_sl is not None else None
+            new_tp = old_tp + step
+            
+            object.__setattr__(self.cfg, "stop_loss", new_sl)
+            object.__setattr__(self.cfg, "take_profit", new_tp)
+            
+            logger.info(
+                "📈 TRAILING GLOBAL LIMITS (%s): Balance %.2f >= TP %.2f. "
+                "SL: %.2f→%.2f | TP: %.2f→%.2f (step=%.2f)",
+                context, bal, old_tp, old_sl, new_sl, old_tp, new_tp, step
+            )
         if self.cfg.take_profit is not None and bal >= self.cfg.take_profit:
             logger.info("🎯 TAKE PROFIT GLOBAL (%s). Balance: %.2f", context, bal)
             self._stop_reason, self._stopped = "GLOBAL_TAKE_PROFIT", True
