@@ -34,14 +34,14 @@ async def fetch_ticks(symbol: str, count: int = 5000, pause: float = 0.3) -> lis
             end = "latest"
             for _ in range(batches):
                 batch_size = min(1000, count - len(all_ticks))
-                ts, _ = await client.ticks_history(symbol=symbol, count=batch_size, end=end)
+                ts, _ = await client.get_ticks(symbol=symbol, count=batch_size, end=end)
                 if not ts:
                     break
                 all_ticks = ts + all_ticks
                 end = ts[0].epoch - 1
                 await asyncio.sleep(pause)
         else:
-            all_ticks, _ = await client.ticks_history(symbol=symbol, count=count)
+            all_ticks, _ = await client.get_ticks(symbol=symbol, count=count)
         return sorted(all_ticks, key=lambda t: t.epoch)
     finally:
         await client.disconnect()

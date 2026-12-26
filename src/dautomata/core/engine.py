@@ -645,7 +645,7 @@ class TradingEngine:
                     balance = await self._get_balance_with_retry(attempts=1)
                     if balance is not None:
                         self._limits_check_pending = False
-                        if await self._check_global_limits(balance, context="pending-recheck"):
+                        if await self._check_global_limits(float(balance.balance), context="pending-recheck"):
                             break
 
                 if not await self._ensure_active_round():
@@ -809,6 +809,27 @@ class TradingEngine:
                 return None
         return None
 
+    async def _post_trade_limit_check(self) -> None:
+        """Chequeo post-liquidación a prueba de microcortes.
+
+        Intenta leer el balance con un reintento. Si no puede, marca la parada como
+        pendiente para que se reevalúe en el próximo tick (evita dejar el chequeo
+        supeditado a la aparición de una nueva señal).
+        """
+        balance_resp = await self._get_balance_with_retry(attempts=2, backoff=1.0)
+        if balance_resp is None:
+            self._limits_check_pending = True
+            logger.warning(
+                "⚠️ Balance no disponible post-trade; chequeo de SL/TP pendiente hasta el próximo tick"
+            )
+            return
+
+        # Si se alcanza el límite, _halt es idempotente y dispara stop() en background.
+        await self._check_global_limits(float(balance_resp.balance), context="post-trade")
+
+        # Reevaluación de cheques pendientes (de microcortes anteriores).
+        if self._limits_check_pending and balance_resp is not None:
+            self._limits_check_pending = False
 
     async def _evaluate_round_completion(self) -> None:
         """Cierra la ronda actual y prepara una nueva si se cumple target_wins, max_trades o estado no ACTIVE."""
@@ -935,7 +956,7 @@ class TradingEngine:
                 end = "latest"
                 for _ in range(batches):
                     batch_size = min(1000, count - len(all_ticks))
-                    ts, _ = await self._market_data_client.ticks_history(
+                    ts, _ = await self._market_data_client.get_ticks(
                         symbol=self.symbol, count=batch_size, end=end
                     )
                     if not ts:
@@ -944,7 +965,7 @@ class TradingEngine:
                     end = ts[0].epoch - 1
                     await asyncio.sleep(0.1)
             else:
-                all_ticks, _ = await self._market_data_client.ticks_history(
+                all_ticks, _ = await self._market_data_client.get_ticks(
                     symbol=self.symbol, count=count
                 )
 

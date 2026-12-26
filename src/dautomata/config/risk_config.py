@@ -8,7 +8,7 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Dict, List, Optional
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
@@ -34,6 +34,7 @@ class RiskConfig(BaseModel):
     min_bet: float = Field(default=0.35, gt=0)
     take_profit: Optional[float] = Field(default=None, description="Take profit global")
     stop_loss: Optional[float] = Field(default=None, ge=0, description="Stop loss global")
+    filters: List[Dict[str, Any]] = []
     max_concurrent_trades: int = Field(default=1, ge=1, le=10)
 
     use_early_exit: bool = False
