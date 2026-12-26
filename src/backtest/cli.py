@@ -14,6 +14,7 @@ import yaml
 from backtest.config import BacktestConfig
 from backtest.data import fetch_ticks, load_ticks_file
 from backtest.engine import BacktestEngine
+from backtest.formatter import format_single_report, format_sweep_report
 from backtest.runner import export_run, run_sweep
 from config.strategies_config import load_strategy
 from config.engine_config import load_risk_config
@@ -105,7 +106,7 @@ def add_arguments(ap: argparse.ArgumentParser) -> None:
     ap.add_argument("--concurrency", type=int, default=None, help="Override de concurrencia (default: engine.yaml)")
     ap.add_argument("--buffer", type=int, default=1200, help="Tamaño del buffer de ticks para calentamiento (default: 1200)")
     ap.add_argument("--out-dir", default=None, help="Directorio de salida de los reportes (default: exports/<symbol>_<timestamp>)")
-
+    ap.add_argument("--json-output", action="store_true", help="Imprimir también el reporte en formato JSON tras el formato bonito.")
 
 def run(args: argparse.Namespace) -> None:
     """Corrida única o sweep; la estrategia se carga SIEMPRE desde el registro/YAML."""
@@ -159,20 +160,18 @@ def run(args: argparse.Namespace) -> None:
         engine = BacktestEngine(cfg.model_copy(update={"duration": durations[0]}), factory(), ticks=ticks)
         report = engine.run()
         export_run(report, out_dir, f"{key}_dur{durations[0]}")
-        print(json.dumps(report.performance.model_dump(), indent=2))
+        
+        # SALIDA FORMATEADA EN VEZ DE JSON PLANO
+        print(format_single_report(report))
+        
+        # Opcional: mantener JSON para piping/automatización
+        if args.json_output:  # Nuevo flag opcional
+            print(json.dumps(report.performance.model_dump(), indent=2))
     else:
-        sweep = run_sweep(
-            ticks, 
-            factory, 
-            cfg, 
-            durations=durations, 
-            inverted_options=(cfg.inverted_signal,),
-            strategy_name=key
-        )
+        sweep = run_sweep(ticks, factory, cfg, durations=durations, inverted_options=(cfg.inverted_signal,), strategy_name=key)
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / "sweep.json").write_text(sweep.model_dump_json(indent=2), encoding="utf-8")
-        for row in sweep.rows:
-            print(f"dur={row.duration:>2} inv={row.inverted_signal} pnl={row.net_pnl:>8.2f} "
-                  f"wr={row.win_rate:.4f} trades={row.total_trades:>4} stop={row.stop_reason}")
-        print(f"\n⚠️ {sweep.caveat}")
+        
+        # SALIDA FORMATEADA EN VEZ DE LÍNEAS COMPACTAS
+        print(format_sweep_report(sweep))
     print(f"📁 Exportado en: {out_dir}")

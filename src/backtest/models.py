@@ -5,6 +5,7 @@ from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
+
 TradeOutcome = Literal["win", "loss", "draw"]
 RoundOutcome = Literal["win", "loss", "flat"]
 
@@ -67,7 +68,6 @@ class SignalFunnel(BaseModel):
     filter_efficiency: float = 0.0
     streak_inversion_flips: int = 0
 
-
 class PerformanceMetrics(BaseModel):
     model_config = ConfigDict(frozen=True)
     initial_capital: float
@@ -91,7 +91,6 @@ class PerformanceMetrics(BaseModel):
     max_drawdown_pct: float
     peak_balance: float
     min_balance: float
-
 
 class RoundMetrics(BaseModel):
     model_config = ConfigDict(frozen=True)
