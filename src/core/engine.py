@@ -28,8 +28,10 @@ from db.trade_store import TradeStore
 from inverter.loss_streak_inverter import LossStreakInverter
 from optimizer.duration_optimizer import DurationOptimizer, OptimizerWeights
 from risk.recovery_matrix_calculator import RecoveryMatrixCalculator, TradeResult
+from risk.global_limits import GlobalLimitsGuard, LimitsAction
+from filters.base import Filter
+from filters.factory import load_filters
 from strategies.base import Strategy
-from strategies.shannon_entropy_strategy import ShannonEntropyConfig, ShannonEntropyStrategy
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +47,7 @@ class TradingEngine:
         strategy_name: str = "shannon_entropy",
         profile: str = "live",
         risk: RiskConfig | None = None,
+        filters: list[Filter] | None = None,
     ):
         md_config = ReconnectionConfig(
             mode=mode,
@@ -105,11 +108,11 @@ class TradingEngine:
 
         # Estrategia y filtros
         self.strategy = strategy if strategy is not None else load_strategy(strategy_name, profile=profile)
-        self.filters = []
+        self.filters = filters if filters is not None else load_filters(profile=profile)
         self.duration = self.strategy.config.default_duration
         
         # Capital/riesgo desde fuente única (config/engine.yaml + perfil)
-        risk = risk if risk is not None else load_risk_config(profile=profile)
+        risk = risk if risk is not None else load_risk_config(profile=profile)        
 
         # Gestión de capital (fuente única: RiskConfig)
         self.payout_pct = risk.payout_pct
@@ -120,10 +123,14 @@ class TradingEngine:
         self.initial_capital = risk.initial_capital
         self.round_allocation = risk.round_allocation
         self.remaining_capital: float = 0.0
-        self.take_profit = risk.take_profit
-        self.stop_loss = risk.stop_loss
-        self.use_trailing_global_limits = risk.use_trailing_global_limits
-        self.trailing_global_step = risk.trailing_global_step
+        self._limits_guard = GlobalLimitsGuard(
+            take_profit=risk.take_profit,
+            stop_loss=risk.stop_loss,
+            min_bet=risk.min_bet,
+            round_allocation=risk.round_allocation,
+            use_trailing_global_limits=risk.use_trailing_global_limits,
+            trailing_global_step=risk.trailing_global_step,
+        )
 
         self.use_early_exit = risk.use_early_exit
         self.early_exit_threshold = risk.early_exit_threshold
@@ -203,6 +210,15 @@ class TradingEngine:
         )
 
         self.session_start_balance: float = 0.0
+
+    @property
+    def take_profit(self) -> Optional[float]:
+        """Límite vigente (delegado al guard; compatibilidad con tests/consumidores)."""
+        return self._limits_guard.take_profit
+
+    @property
+    def stop_loss(self) -> Optional[float]:
+        return self._limits_guard.stop_loss
 
     async def start(self) -> None:
         """Inicia el motor con arquitectura producer-consumer."""
@@ -498,8 +514,9 @@ class TradingEngine:
     async def _check_global_limits(self, balance: float, context: str) -> bool:
         """Fuente única de SL/TP globales. True => motor detenido por límite.
 
-        El lock serializa la evaluación entre el consumer (pending-recheck) y
-        los trades concurrentes (post-trade), evitando dobles desplazamientos.
+        Delega en GlobalLimitsGuard (compartido con BacktestEngine). El lock
+        serializa la evaluación entre el consumer (pending-recheck) y los
+        trades concurrentes (post-trade), evitando dobles desplazamientos.
         """
         if self._stopped:
             return True
@@ -508,60 +525,19 @@ class TradingEngine:
             if self._stopped:
                 return True
 
-            # --- TRAILING GLOBAL LIMITS ---
-            self._shift_global_limits(balance, context)
+            decision = self._limits_guard.evaluate(balance, context=context)
+            if not decision.should_stop:
+                return False
 
-            if self.take_profit is not None and balance >= self.take_profit:
+            if decision.action is LimitsAction.GLOBAL_TAKE_PROFIT:
                 logger.info("🎯 TAKE PROFIT GLOBAL (%s). Balance: %.2f", context, balance)
-                await self._halt("GLOBAL_TAKE_PROFIT")
-                return True
-
-            if self.stop_loss is not None and balance <= self.stop_loss:
+            elif decision.action is LimitsAction.GLOBAL_STOP_LOSS:
                 logger.critical("🛑 STOP LOSS GLOBAL (%s). Balance: %.2f", context, balance)
-                await self._halt("GLOBAL_STOP_LOSS")
-                return True
-
-            if balance < self.min_bet:
+            else:
                 logger.critical("💀 BALANCE CRÍTICO (%s): %.2f < %.2f", context, balance, self.min_bet)
-                await self._halt("GLOBAL_MIN_BALANCE")
-                return True
 
-            return False
-
-    def _shift_global_limits(self, balance: float, context: str) -> None:
-        """Desplaza SL/TP mientras el balance alcance el TP vigente.
-
-        - Multi-paso: cubre overshoots de apuestas de recuperación con payout alto.
-        - Idempotente: repetir con el mismo balance no vuelve a desplazar.
-        - TradingEngine es una clase normal: basta asignación directa
-          (object.__setattr__ solo era necesario para el RiskConfig frozen).
-        """
-        if not (self.use_trailing_global_limits and self.take_profit is not None):
-            return
-
-        step = self.trailing_global_step or self.round_allocation
-        if step <= 0:                      # trailing_global_step admite 0 (ge=0): evita bucle infinito
-            return
-
-        old_tp, old_sl = self.take_profit, self.stop_loss
-        new_tp, new_sl = old_tp, old_sl
-        while balance >= new_tp:
-            new_tp += step
-            if new_sl is not None:
-                new_sl += step
-
-        if new_tp == old_tp:
-            return
-
-        self.take_profit, self.stop_loss = new_tp, new_sl
-        logger.info(
-            "📈 TRAILING GLOBAL LIMITS (%s): Balance %.2f >= TP %.2f. "
-            "Nuevos límites: SL=%s → %s | TP=%.2f → %.2f (step=%.2f)",
-            context, balance, old_tp,
-            f"{old_sl:.2f}" if old_sl is not None else "None",
-            f"{new_sl:.2f}" if new_sl is not None else "None",
-            old_tp, new_tp, step,
-        )
+            await self._halt(decision.reason)
+            return True
     
 
     async def _halt(self, reason: str) -> None:

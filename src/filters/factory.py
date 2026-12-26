@@ -1,0 +1,85 @@
+"""Fábrica de filtros por configuración (fuente única vivo/backtest).
+
+Formato YAML (lista ordenada; el orden de aplicación importa):
+    filters:
+      - name: volatility_regime_v2
+        params: {window: 20, min_efficiency: 0.15, spike_multiplier: 4.0, warmup_ticks: 50}
+
+Gobernanza: fail-fast ante nombres o parámetros inválidos (el bot NO arranca
+con un filtro mal configurado). Default `filters: []` = sin cambio de conducta.
+"""
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+import yaml
+
+from config.engine_config import CONFIG_ROOT
+from filters.base import Filter
+
+logger = logging.getLogger(__name__)
+
+
+def _build_volatility(params: dict) -> Filter:
+    from config.filters_config import VolatilityParams
+    from filters.volatility_filter import VolatilityFilter
+    return VolatilityFilter(VolatilityParams(**params))
+
+
+def _build_spread_trend(params: dict) -> Filter:
+    from filters.spread_trend_filter import SpreadTrendFilter
+    return SpreadTrendFilter(**params)
+
+
+def _build_volatility_regime(params: dict) -> Filter:
+    from filters.volatility_regime_filter import VolatilityRegimeFilter
+    return VolatilityRegimeFilter(**params)
+
+
+def _build_volatility_regime_v2(params: dict) -> Filter:
+    from filters.volatility_regime_filter_v2 import VolatilityRegimeFilterV2
+    return VolatilityRegimeFilterV2(**params)
+
+
+REGISTRY: dict[str, Callable[[dict], Filter]] = {
+    "volatility": _build_volatility,
+    "spread_trend": _build_spread_trend,
+    "volatility_regime": _build_volatility_regime,
+    "volatility_regime_v2": _build_volatility_regime_v2,
+}
+
+
+def build_filters(specs: Optional[list[dict[str, Any]]]) -> list[Filter]:
+    """Construye la cadena de filtros desde specs YAML. Validación fail-fast."""
+    filters: list[Filter] = []
+    for spec in specs or []:
+        name = spec.get("name")
+        params = spec.get("params") or {}
+        if name not in REGISTRY:
+            raise RuntimeError(f"Filtro desconocido: '{name}'. Disponibles: {sorted(REGISTRY)}")
+        try:
+            filters.append(REGISTRY[name](params))
+        except (TypeError, ValueError) as e:
+            raise RuntimeError(f"Parámetros inválidos para filtro '{name}': {e}") from e
+    return filters
+
+
+def load_filters(*, profile: Optional[str] = None, config_root: Path = CONFIG_ROOT) -> list[Filter]:
+    """Carga config/engine.yaml (sección filters) + overlay de perfil."""
+    def _section(path: Path) -> Optional[list]:
+        if not path.exists():
+            return None
+        with path.open("r", encoding="utf-8") as f:
+            raw = yaml.safe_load(f) or {}
+        return raw.get("filters")
+
+    specs = _section(config_root / "engine.yaml") or []
+    if profile:
+        overlay = _section(config_root / "profiles" / f"{profile}.yaml")
+        if overlay is not None:
+            specs = overlay
+    if specs:
+        logger.info("Filtros activos (%s): %s", profile or "base", [s.get("name") for s in specs])
+    return build_filters(specs)

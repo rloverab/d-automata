@@ -5,32 +5,12 @@ from typing import Iterable, Optional, Sequence, Set
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from core.models import TradeRecord
-
-
-# class TradeRecord(BaseModel):
-#     """Representa un trade completado con contexto financiero real (Pydantic v2)."""
-#     model_config = ConfigDict(frozen=True)
-
-#     entry_epoch: float
-#     exit_epoch: float
-#     direction: str
-#     entry_price: float
-#     exit_price: float
-#     duration_ticks: int
-#     result: str
-#     stake: float
-#     pnl: float
-#     balance_after: float
-#     round_id: int
-#     matrix_step: int
-#     signal_generation_epoch: float
-#     metadata: dict[str, object] = Field(default_factory=dict)
+from backtest.models import BacktestTrade
 
 
 class TradeExporter:
     """
-    Clase utilitaria para la serialización de TradeRecord.
+    Clase utilitaria para la serialización de BacktestTrade.
     Utiliza métodos estáticos para operaciones de I/O sin estado.
     """
 
@@ -45,11 +25,11 @@ class TradeExporter:
 
     @staticmethod
     def _get_dump_data(
-        trade: TradeRecord,
+        trade: BacktestTrade,
         exclude_fields: Optional[Iterable[str]] = None,
         flatten_metadata: bool = False,
     ) -> dict[str, object]:
-        """Serializa un TradeRecord aplicando exclusiones y aplanado opcional de metadata."""
+        """Serializa un BacktestTrade aplicando exclusiones y aplanado opcional de metadata."""
         final_exclude = (
             TradeExporter._DEFAULT_EXCLUDED_FIELDS.union(set(exclude_fields))
             if exclude_fields
@@ -66,11 +46,11 @@ class TradeExporter:
 
     @staticmethod
     def to_jsonl(
-        trades: Iterable[TradeRecord],
+        trades: Iterable[BacktestTrade],
         filepath: str | Path,
         exclude_fields: Optional[Iterable[str]] = None,
     ) -> None:
-        """Exporta una colección de TradeRecord a formato JSONL."""
+        """Exporta una colección de BacktestTrade a formato JSONL."""
         target = TradeExporter._prepare_filepath(filepath)
         with open(target, "w", encoding="utf-8") as f:
             for trade in trades:
@@ -79,12 +59,12 @@ class TradeExporter:
 
     @staticmethod
     def to_csv(
-        trades: Sequence[TradeRecord],
+        trades: Sequence[BacktestTrade],
         filepath: str | Path,
         exclude_fields: Optional[Iterable[str]] = None,
         flatten_metadata: bool = True,
     ) -> None:
-        """Exporta una secuencia de TradeRecord a formato CSV."""
+        """Exporta una secuencia de BacktestTrade a formato CSV."""
         if not trades:
             return
 

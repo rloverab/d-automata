@@ -23,3 +23,4 @@ risk:
   use_cooldown: false
   cooldown_threshold: 3
   cooldown_omissions: 2
+  filters: []
