@@ -90,6 +90,7 @@ class TradingEngine:
         self.round_store = RoundStore(db_name=settings.DB_NAME, manager=self._db_manager)
         self.trade_store = TradeStore(db_name=settings.DB_NAME, manager=self._db_manager)
         self._db_lock = asyncio.Lock()
+        self._round_lock = asyncio.Lock()
 
         # Modo de reconexión global
         self._reconnection_mode = mode
@@ -275,22 +276,38 @@ class TradingEngine:
 
     # --- wrappers de delegación ---
     async def _prepare_startup_round(self): return await self.round_manager.prepare_startup()
-    async def _initialize_new_round(self):  return await self.round_manager.initialize_new()
-    def _note_round_closed(self) -> None:
-        results = list(self.trade_results)
-        if not results:                      # ronda sin trades (p.ej. límites): no cuenta
-            return
-        wins = sum(1 for r in results if r == "win")
-        losses = sum(1 for r in results if r == "loss")
-        if wins > 0:
-            self._consecutive_lost_rounds = 0
-        elif losses > 0:                     # política de draws: ronda solo-draw NO cuenta como perdida
-            self._consecutive_lost_rounds += 1
+
+    async def _initialize_new_round(self) -> bool:
+        # Nunca crear rondas tras solicitarse la parada: elimina los fantasmas de cola (0020/0021)
+        if self._stopped or self._shutdown_event.is_set():
+            return False
+        return await self.round_manager.initialize_new()
 
     async def _finalize_round(self, reason):
-        self._note_round_closed()            # ANTES de finalizar/rotar (initialize_new hace trade_results.clear())
+        # Idempotente: si el peer ya cerró/rotó, no duplicar _note_round_closed ni logs
+        if not self._has_active_round_state():
+            return
+        self._note_round_closed()
         await self.round_manager.finalize(reason)
-    def _has_active_round_state(self):      return self.round_manager.has_active()
+
+    def _has_active_round_state(self): return self.round_manager.has_active()
+
+    async def _rotate_round(self, reason: str, *, force: bool = False) -> bool:
+        """Sección crítica única de rotación. force=True para decisiones explícitas
+        (early-exit / trailing) que no derivan del estado del bet."""
+        async with self._round_lock:
+            if not self._has_active_round_state():
+                return True  # ya rotada por el peer
+            if not force:
+                bet = self.recovery_calculator.calculate_next_bet(
+                    history=list(self.trade_results),
+                    current_round_capital=self.remaining_capital,
+                )
+                if bet["status"] == "ACTIVE":
+                    return True  # peer ya rotó; estado fresco
+            self._consecutive_losses = 0
+            await self._finalize_round(reason)
+            return await self._initialize_new_round()
 
     async def start(self) -> None:
         """Inicia el motor con arquitectura producer-consumer."""
@@ -431,7 +448,7 @@ class TradingEngine:
                         delta = tick.epoch - self.ticks_buffer[-1].epoch
                         if delta > 0:
                             self._seconds_per_tick = float(delta)
-                            
+
                         last_tick = self.ticks_buffer[-1]
                         if tick.epoch - last_tick.epoch > 5:
                             logger.warning("⚠️ Gap detectado en stream, recargando histórico")
@@ -666,10 +683,9 @@ class TradingEngine:
                         if await self._check_global_limits(float(balance.balance), context="pending-recheck"):
                             break
 
-                if not await self._ensure_active_round():
-                    continue
-
                 if not self._can_execute_trade():
+                    continue
+                if not await self._ensure_active_round():
                     continue
 
                 signals_attempted += 1
@@ -723,8 +739,10 @@ class TradingEngine:
                     continue
 
                 if not self._has_active_round_state():
-                    if not await self._initialize_new_round():
-                        continue
+                    async with self._round_lock:
+                        if not self._has_active_round_state():   # double-check bajo lock
+                            if not await self._initialize_new_round():
+                                continue
 
                 bet = self.recovery_calculator.calculate_next_bet(
                     history=list(self.trade_results),
@@ -955,36 +973,29 @@ class TradingEngine:
 
     async def _evaluate_round_completion(self) -> None:
         """Cierra la ronda actual y prepara una nueva si se cumple target_wins, max_trades o estado no ACTIVE."""
-        if not self._has_active_round_state():
-            return
-
-        wins = sum(1 for r in self.trade_results if r == "win")
-        trades_done = len(self.trade_results)
-        bet_info = self.recovery_calculator.calculate_next_bet(
-            history=list(self.trade_results),
-            current_round_capital=self.remaining_capital,
-        )
-
-        close_reason: Optional[str] = None
-        if wins >= self.target_wins:
-            close_reason = "TARGET_WINS_REACHED"
-        elif bet_info.get("status") != "ACTIVE":
-            close_reason = str(bet_info.get("status"))
-        elif trades_done >= self.max_trades:
-            close_reason = "MAX_TRADES_REACHED"
-
-        if close_reason:
-            logger.debug(
-                "🔄 Ronda completada (%s) | %d/%d trades | %d wins",
-                close_reason,
-                trades_done,
-                self.max_trades,
-                wins,
+        async with self._round_lock:
+            if not self._has_active_round_state():
+                return
+            wins = sum(1 for r in self.trade_results if r == "win")
+            trades_done = len(self.trade_results)
+            bet_info = self.recovery_calculator.calculate_next_bet(
+                history=list(self.trade_results),
+                current_round_capital=self.remaining_capital,
             )
-            self._consecutive_losses = 0
-            await self._finalize_round(close_reason)
-            if self._is_running and not self._shutdown_event.is_set():
-                await self._initialize_new_round()
+            close_reason: Optional[str] = None
+            if wins >= self.target_wins:
+                close_reason = "TARGET_WINS_REACHED"
+            elif bet_info.get("status") != "ACTIVE":
+                close_reason = str(bet_info.get("status"))
+            elif trades_done >= self.max_trades:
+                close_reason = "MAX_TRADES_REACHED"
+            if close_reason:
+                logger.debug("🔄 Ronda completada (%s) | %d/%d trades | %d wins",
+                            close_reason, trades_done, self.max_trades, wins)
+                self._consecutive_losses = 0
+                await self._finalize_round(close_reason)
+                if self._is_running and not self._shutdown_event.is_set():
+                    await self._initialize_new_round()
 
     def _is_circuit_breaker_open(self) -> bool:
         """Verifica si el circuit breaker está activo."""
@@ -1103,44 +1114,32 @@ class TradingEngine:
 
     async def _ensure_active_round(self) -> bool:
         """Gestiona la rotación de ronda en memoria (y en CouchDB solo si persist_rounds=True)."""
-        if not self._has_active_round_state():
-            return True
-
-        bet_info = self.recovery_calculator.calculate_next_bet(
-            history=list(self.trade_results),
-            current_round_capital=self.remaining_capital,
-        )
-
-        if bet_info["status"] != "ACTIVE":
-            logger.debug("🔄 Ronda finalizada. Motivo: %s", bet_info["status"])
-            self._consecutive_losses = 0
-
-            await self._finalize_round(bet_info["status"])
-
-            can_continue = await self._initialize_new_round()
-            if not can_continue:
+        async with self._round_lock:
+            if not self._has_active_round_state():
+                return True
+            bet_info = self.recovery_calculator.calculate_next_bet(
+                history=list(self.trade_results),
+                current_round_capital=self.remaining_capital,
+            )
+            if bet_info["status"] != "ACTIVE":
+                logger.debug("🔄 Ronda finalizada. Motivo: %s", bet_info["status"])
+                self._consecutive_losses = 0
+                await self._finalize_round(bet_info["status"])
+                if not await self._initialize_new_round():
+                    return False
+                if (not self._optimizer_invert_enabled
+                        and bet_info["status"] == "MAX_TRADES_REACHED"
+                        and self._invert_signal):
+                    self._inverted_signal = not self._inverted_signal
+            final_bet_info = self.recovery_calculator.calculate_next_bet(
+                history=list(self.trade_results),
+                current_round_capital=self.remaining_capital,
+            )
+            if final_bet_info["status"] != "ACTIVE":
+                logger.critical("🛑 Imposible iniciar nueva ronda. Capital global insuficiente.")
+                self._is_running = False
                 return False
-
-            if (
-                not self._optimizer_invert_enabled
-                and bet_info["status"] == "MAX_TRADES_REACHED"
-                and self._invert_signal
-            ):
-                self._inverted_signal = not self._inverted_signal
-
-        final_bet_info = self.recovery_calculator.calculate_next_bet(
-            history=list(self.trade_results),
-            current_round_capital=self.remaining_capital,
-        )
-
-        if final_bet_info["status"] != "ACTIVE":
-            logger.critical("🛑 Imposible iniciar nueva ronda. Capital global insuficiente.")
-            self._is_running = False
-            return False
-
-        return True
-
-    
+            return True
 
     async def _duration_optimizer_loop(self) -> None:
         """Tarea en background que ejecuta el optimizador periódicamente."""
@@ -1338,8 +1337,9 @@ class TradingEngine:
                 )
 
         # Cerrar ronda en memoria/DB si había una activa.
-        if self._has_active_round_state():
-            await self._finalize_round("SESSION_STOP")
+        async with self._round_lock:
+            if self._has_active_round_state():
+                await self._finalize_round("SESSION_STOP")
 
         # Desconectar clientes (los contratos ya no son cancelables desde el bot).
         try:

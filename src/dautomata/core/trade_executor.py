@@ -52,6 +52,9 @@ class ExecutorHost(Protocol):
     async def _post_trade_limit_check(self) -> None: ...
     async def _get_balance_with_retry(self, attempts: int, backoff: float): ...
     async def _check_global_limits(self, balance: float, context: str) -> bool: ...
+    
+    # 👇 ESTA ES LA LÍNEA QUE DEBES AÑADIR AL PROTOCOLO 👇
+    async def _rotate_round(self, reason: str, *, force: bool = False) -> bool: ...
 
 
 class TradeExecutor:
@@ -196,6 +199,7 @@ class TradeExecutor:
 
             # Early-exit / trailing siguen aquí, pero el finally garantiza que
             # SL/TP globales se evalúan incluso si estas ramas hacen `return`.
+            # 👇 AQUÍ USAMOS EL NUEVO MÉTODO _rotate_round EN LUGAR DE LOS DOS PASOS 👇
             if self._host.use_early_exit and self._host.recovery_calculator.should_close_round_early(
                 current_pnl, self._host.round_target_profit
             ):
@@ -203,8 +207,7 @@ class TradeExecutor:
                     "🎯 Early Exit activado: PnL $%.2f >= %.0f%% del target",
                     current_pnl, self._host.early_exit_threshold * 100
                 )
-                await self._host._finalize_round("EARLY_EXIT_PROFIT_THRESHOLD")
-                await self._host._initialize_new_round()
+                await self._host._rotate_round("EARLY_EXIT_PROFIT_THRESHOLD", force=True)
                 return
 
             if self._host.recovery_calculator.should_activate_trailing_stop(
@@ -214,8 +217,7 @@ class TradeExecutor:
                     "📉 Trailing Stop Activado: PnL cayó de $%.2f a $%.2f",
                     self._host.max_round_pnl, current_pnl
                 )
-                await self._host._finalize_round("TRAILING_STOP_ACTIVATED")
-                await self._host._initialize_new_round()
+                await self._host._rotate_round("TRAILING_STOP_ACTIVATED", force=True)
                 return
 
             await self._host._evaluate_round_completion()

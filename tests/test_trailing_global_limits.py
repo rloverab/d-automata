@@ -130,3 +130,28 @@ def test_stop_loss_global_detiene(make_engine):
         assert await e._check_global_limits(9959.0, context="post-trade") is True
         await asyncio.sleep(0)
     asyncio.run(scenario())
+
+def test_rotacion_concurrente_crea_una_sola_ronda(make_engine):
+    async def scenario():
+        e = make_engine(balance=10040.30)
+        e._is_running = True
+        await e._initialize_new_round()          # ronda real activa
+        e.trade_results.append("loss")
+        e.trade_results.append("win")            # estado terminal visible por ambas rutas
+        saves_antes = e.round_store.save_round.call_count  # o contador equivalente del fake
+        await asyncio.gather(
+            e._ensure_active_round(),            # ruta consumer
+            e._evaluate_round_completion(),      # ruta executor
+        )
+        creaciones = e.round_store.save_round.call_count - saves_antes
+        assert creaciones == 1                   # ← el bug producía 2
+        assert e._consecutive_lost_rounds == 0   # _note_round_closed contado una sola vez
+    asyncio.run(scenario())
+
+def test_no_se_crean_rondas_tras_shutdown(make_engine):
+    async def scenario():
+        e = make_engine()
+        e._stopped = True
+        assert await e._initialize_new_round() is False
+        # assert: round_store.save_round NO fue invocado
+    asyncio.run(scenario())
