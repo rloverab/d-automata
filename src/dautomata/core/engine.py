@@ -428,6 +428,10 @@ class TradingEngine:
                     self._last_tick_received = asyncio.get_running_loop().time()
 
                     if self.ticks_buffer:
+                        delta = tick.epoch - self.ticks_buffer[-1].epoch
+                        if delta > 0:
+                            self._seconds_per_tick = float(delta)
+                            
                         last_tick = self.ticks_buffer[-1]
                         if tick.epoch - last_tick.epoch > 5:
                             logger.warning("⚠️ Gap detectado en stream, recargando histórico")
@@ -709,13 +713,13 @@ class TradingEngine:
                     cooldown_task.add_done_callback(self._cleanup_trade_task)
                     self._active_trades.add(cooldown_task)
 
+                    omitidas = self._cooldown_signals_omitted + 1
+                    faltan = max(0, self._cooldown_omissions - omitidas)
                     logger.info(
-                        "⏸️ Cooldown: Omitiendo señal %s (%d/%d) - Duración: %s ticks",
-                        signal.direction,
-                        self._cooldown_signals_omitted + 1,
-                        self._cooldown_omissions,
-                        signal.duration,
+                        "⏸️ COOLDOWN: señal %s omitida %d/%d | faltan %d para reanudar operativa.",
+                        signal.direction, omitidas, self._cooldown_omissions, faltan,
                     )
+
                     continue
 
                 if not self._has_active_round_state():
@@ -759,7 +763,7 @@ class TradingEngine:
             self._cooldown_signals_omitted += 1
             if self._cooldown_signals_omitted >= self._cooldown_omissions:
                 logger.info(
-                    "✅ Cooldown finalizado: %d señales omitidas. Reanudando operaciones.",
+                    "✅ COOLDOWN FINALIZADO: %d señales omitidas. Reanudando operativa normal.",
                     self._cooldown_omissions,
                 )
                 self._in_cooldown = False
@@ -770,6 +774,104 @@ class TradingEngine:
             logger.debug("⏹️ Cooldown virtual cancelado")
         except Exception as e:
             logger.error("❌ Error durante cooldown virtual: %s", e, exc_info=True)
+    async def _execute_cooldown_for_signal(
+        self, signal: Signal, seconds_per_tick: float = 1.0
+    ) -> None:
+        """Cooldown virtual: simula el trade con ticks REALES y lo registra (is_cooldown=True).
+
+        Entrada = primer tick posterior a la señal; salida = tick `duration` posiciones
+        después (igual que el backtest). CALL gana si exit>entry; PUT si exit<entry;
+        empate = loss. No se arriesga capital real (stake/profit = 0).
+        """
+        try:
+            start_tick = self.last_update
+            tick_seconds = seconds_per_tick or 1.0
+
+            if start_tick is None:
+                await asyncio.sleep(max(1.0, signal.duration * tick_seconds))
+            else:
+                start_epoch = start_tick.epoch
+                duration = signal.duration
+                max_wait = duration * tick_seconds * 3 + 30
+                deadline = asyncio.get_running_loop().time() + max_wait
+                entry_tick = exit_tick = None
+                while asyncio.get_running_loop().time() < deadline:
+                    posteriores = [t for t in self.ticks_buffer if t.epoch > start_epoch]
+                    if len(posteriores) >= duration + 1:
+                        entry_tick = posteriores[0]
+                        exit_tick = posteriores[duration]
+                        break
+                    await asyncio.sleep(0.2)
+
+                if entry_tick is not None and exit_tick is not None:
+                    entry_price = float(entry_tick.quote)
+                    exit_price = float(exit_tick.quote)
+                    if signal.direction == "CALL":
+                        result = "win" if exit_price > entry_price else "loss"
+                    elif signal.direction == "PUT":
+                        result = "win" if exit_price < entry_price else "loss"
+                    else:
+                        result = "draw"
+                    await self._save_cooldown_trade_to_db(signal, entry_tick, exit_tick, result)
+                    logger.info(
+                        "🧪 COOLDOWN simulado: %s | entry=%.5f exit=%.5f → %s",
+                        signal.direction, entry_price, exit_price, result,
+                    )
+                else:
+                    logger.warning(
+                        "⚠️ Cooldown: no llegaron %d ticks para simular %s; omisión sin registro.",
+                        duration + 1, signal.direction,
+                    )
+
+            self._cooldown_signals_omitted += 1
+            if self._cooldown_signals_omitted >= self._cooldown_omissions:
+                logger.info(
+                    "✅ COOLDOWN FINALIZADO: %d señales omitidas. Reanudando operativa normal.",
+                    self._cooldown_omissions,
+                )
+                self._in_cooldown = False
+                self._cooldown_signals_omitted = 0
+                self._consecutive_losses = 0
+
+        except asyncio.CancelledError:
+            logger.debug("⏹️ Cooldown virtual cancelado")
+        except Exception as e:
+            logger.error("❌ Error durante cooldown virtual: %s", e, exc_info=True)
+
+    async def _save_cooldown_trade_to_db(
+        self, signal: Signal, entry_tick: Tick, exit_tick: Tick, result: TradeResult
+    ) -> None:
+        """Persiste un trade virtual de cooldown (stake/profit=0, is_cooldown=True)."""
+        async with self._db_lock:
+            try:
+                if self.persist_rounds and self._current_round is not None:
+                    round_id = self._current_round.id
+                else:
+                    round_id = self._memory_round_id
+                trade_record = TradeRecord(
+                    round_id=round_id,
+                    contract_id=None,
+                    symbol=self.symbol,
+                    strategy=type(self.strategy).__name__,
+                    direction=signal.direction,
+                    duration=signal.duration,
+                    duration_unit=signal.duration_unit,
+                    inverted_signal=self._inverted_signal,
+                    stake=0.0,
+                    payout=0.0,
+                    profit=0.0,
+                    result=result,
+                    remaining_capital=float(self.remaining_capital),
+                    entry_epoch=entry_tick.epoch,
+                    exit_epoch=exit_tick.epoch,
+                    is_cooldown=True,
+                    entry_price=float(entry_tick.quote),
+                    exit_price=float(exit_tick.quote),
+                    extras={"cooldown": True, **(getattr(signal, "extras", None) or {})},
+                )
+                await asyncio.to_thread(self.trade_store.save_trade, trade_record)
+            except Exception as e:
+                logger.error("❌ Error guardando trade de cooldown: %s", e, exc_info=True)
 
     def _can_execute_trade(self) -> bool:
         """Valida si se puede ejecutar un trade en este momento."""

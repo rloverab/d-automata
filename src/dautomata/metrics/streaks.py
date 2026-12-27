@@ -51,6 +51,7 @@ class TradePoint(BaseModel):
     result: Outcome
     stake: float = 0.0
     pnl: float = 0.0
+    is_cooldown: bool = False
     settled_at: datetime
 
 
@@ -143,6 +144,7 @@ def point_from_db(trade: "TradeRecord") -> TradePoint:
         result=trade.result,
         stake=float(trade.stake),
         pnl=float(trade.profit),
+        is_cooldown=bool(getattr(trade, "is_cooldown", False)),
         settled_at=settled,
     )
 

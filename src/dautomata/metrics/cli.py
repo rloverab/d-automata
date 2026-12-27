@@ -71,12 +71,15 @@ def add_arguments(ap: argparse.ArgumentParser) -> None:
                          "(detalle + resumen + distribución). Default: both.")
     ap.add_argument("--dir", default="exports/metrics",
                     help="Directorio de exportación (default: exports/metrics).")
-
+    ap.add_argument("--include-cooldown", action="store_true",
+                    help="Incluye los trades virtuales de cooldown (por defecto se omiten).")
+    ap.add_argument("--cooldown-only", action="store_true",
+                    help="Analiza SOLO los trades virtuales de cooldown.")
 
 # --------------------------------------------------------------------------- #
 # Carga de datos
 # --------------------------------------------------------------------------- #
-def _load_from_db(symbol: str | None) -> tuple[list[TradePoint], str]:
+def _load_from_db(symbol: str | None, include_cooldown: bool = False, cooldown_only: bool = False) -> tuple[list[TradePoint], str]:
     # Imports perezosos: el modo --trades-file no requiere couchdb3 ni credenciales.
     from dautomata.config.settings import settings
     from dautomata.db.manager import create_manager_from_settings
@@ -85,7 +88,7 @@ def _load_from_db(symbol: str | None) -> tuple[list[TradePoint], str]:
     try:
         manager = create_manager_from_settings(settings)
         store = TradeStore(db_name=settings.DB_NAME, manager=manager)
-        trades = store.get_all_trades(symbol=symbol)
+        trades = store.get_all_trades(symbol=symbol, include_cooldown=include_cooldown, cooldown_only=cooldown_only)
     except Exception as exc:
         raise RuntimeError(
             f"No se pudo leer CouchDB ({exc}). Verifica .env (DB_CONN_*, DB_NAME) "
@@ -184,10 +187,18 @@ def _summary_table(stats: Sequence[StreakStats]) -> str:
 # Orquestación
 # --------------------------------------------------------------------------- #
 def run(args: argparse.Namespace) -> None:
+    include_cd = getattr(args, "include_cooldown", False)
+    cooldown_only = getattr(args, "cooldown_only", False)
+    
     if args.trades_file:
         points, source = _load_from_file(args.trades_file, args.symbol, args.strategy)
+        if cooldown_only:
+            points = [p for p in points if p.is_cooldown]
+        elif not include_cd:
+            points = [p for p in points if not p.is_cooldown]
     else:
-        points, source = _load_from_db(args.symbol)
+        points, source = _load_from_db(args.symbol, include_cooldown=include_cd,
+                                       cooldown_only=cooldown_only)
 
     if args.strategy:
         points = [p for p in points if p.strategy == args.strategy]

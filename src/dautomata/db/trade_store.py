@@ -36,7 +36,12 @@ class TradeStore(CounterStore):
                 out.append(TradeRecord.model_validate(row.doc))
         return out
 
-    def get_all_trades(self, symbol: str | None = None) -> list[TradeRecord]:
+    def get_all_trades(
+        self,
+        symbol: str | None = None,
+        include_cooldown: bool = False,
+        cooldown_only: bool = False,
+    ) -> list[TradeRecord]:
         result = self._db.all_docs(include_docs=True)
         rows = result.get("rows", []) if isinstance(result, dict) else getattr(result, "rows", [])
         trades: list[TradeRecord] = []
@@ -45,6 +50,11 @@ class TradeStore(CounterStore):
             if not doc or doc.get("docType") != "trade":
                 continue
             if symbol and doc.get("symbol") != symbol:
+                continue
+            is_cd = bool(doc.get("is_cooldown", False))
+            if cooldown_only and not is_cd:
+                continue
+            if not include_cooldown and not cooldown_only and is_cd:
                 continue
             trades.append(TradeRecord.model_validate(doc))
         trades.sort(key=lambda t: t.created_at)

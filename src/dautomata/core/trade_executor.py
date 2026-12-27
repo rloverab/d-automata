@@ -224,8 +224,8 @@ class TradeExecutor:
                 self._host._in_cooldown = True
                 self._host._cooldown_signals_omitted = 0
                 logger.info(
-                    "⏸️ Cooldown activado: Próximas %d señales serán omitidas",
-                    self._host._cooldown_omissions
+                    "⏸️ COOLDOWN ACTIVADO: %d losses consecutivos → se omitirán las próximas %d señales de trade.",
+                    self._host._consecutive_losses, self._host._cooldown_omissions,
                 )
 
         except DerivConnectionError as e:

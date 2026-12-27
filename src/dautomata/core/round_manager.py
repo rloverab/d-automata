@@ -121,7 +121,8 @@ class RoundManager:
         wins = sum(1 for r in self.trade_results if r == "win")
         losses = sum(1 for r in self.trade_results if r == "loss")
         net = float(self.remaining_capital - self.initial_round_capital)
-        
+        round_id = self._current_round.id if self._current_round else self._memory_round_id
+
         if self._persist and self._store is not None:
             async with self._db_lock:
                 if self._current_round is not None:
@@ -137,14 +138,15 @@ class RoundManager:
                         r.losses = losses
                         r.trades_count = len(self.trade_results)
                         r.results = list(self.trade_results)
-                        await asyncio.to_thread(self._store.save_round, r)
+                        self._current_round = await asyncio.to_thread(self._store.save_round, r)
                     except Exception as exc:
                         logger.error("❌ Error cerrando ronda en DB: %s", exc, exc_info=True)
                     finally:
                         self._current_round = None
-                        
+
         self._memory_round_id = None
-        logger.debug("Ronda finalizada: %dW/%dL | %s | PnL: %.2f", wins, losses, reason, net)
+        logger.info("🏁 Ronda finalizada [%s]: %dW/%dL | %s | PnL: %.2f",
+                    round_id, wins, losses, reason, net)
 
     def has_active(self) -> bool:
         return self._current_round is not None if self._persist else self._memory_round_id is not None

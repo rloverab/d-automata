@@ -67,13 +67,34 @@ strategies:
     reestimate_every_ticks: 200
     default_duration: 1
 
-# config/profiles/v100_test.yaml  — clave TOP-LEVEL (la lee load_filters)
-# filters:                      # orden importa: breaker AL FINAL (no consumir pausas en señales que otros filtros rechazan)
-#   - name: session_guard
-#     params: {max_gap_seconds: 3.0, min_ticks: 33}
-#   - name: calibrated_prob_gate
-#     params: {lower_bound_min: 0.53, z: 1.64, prior_alpha: 0.5, word_length: 3}
-#   - name: entropy_tier_gate
-#     params: {strong_max: 2.2, weak_max: 2.6, weak_lower_bound_min: 0.56, z: 1.64}
-#   - name: round_circuit_breaker
-#     params: {trigger_losses: 2, pause_entries: 1}
+filters:
+  # # 1) Guard de sesión: invalida ventanas "cosidas" tras reconexión o gaps.
+  # - name: session_guard
+  #   params:
+  #     max_gap_seconds: 3.0    # 1HZ100V ≈ 1 tick/s; 3s = margen seguro
+  #     min_ticks: 33           # window(32) + 1
+
+  # 2) Gate de probabilidad calibrada: exige cota inferior Wilson >= umbral.
+  - name: calibrated_prob_gate
+    params:
+      lower_bound_min: 0.53   # empezar bajo para no matar frecuencia
+      z: 1.64                 # IC 90%
+      prior_alpha: 0.5        # Jeffreys
+      word_length: 3          # debe coincidir con strategies.shannon_entropy.word_length
+
+  # # 3) Gate por tiers de entropía: H fuerte pasa; H débil exige cota más alta.
+  # - name: entropy_tier_gate
+  #   params:
+  #     strong_max: 2.2         # H < 2.2 pasa libre
+  #     weak_max: 2.6           # 2.2 <= H < 2.6 pasa con cota >= weak_lower_bound_min
+  #     weak_lower_bound_min: 0.56
+  #     z: 1.64
+  #     prior_alpha: 0.5
+  #     word_length: 3
+
+  # # 4) Circuit-breaker por rondas perdidas consecutivas (AL FINAL: no consumir pausas
+  # #    en señales que los filtros 1-3 ya rechazaron).
+  # - name: round_circuit_breaker
+  #   params:
+  #     trigger_losses: 2       # tras 2 rondas perdidas seguidas
+  #     pause_entries: 1        # salta la siguiente entrada de ronda

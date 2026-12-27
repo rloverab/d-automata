@@ -52,4 +52,9 @@ class TradeRecord(BaseDocument):
 
     entry_epoch: int | float | None = None
     exit_epoch: int | float | None = None
+
+    is_cooldown: bool = False
+    entry_price: float | None = None
+    exit_price: float | None = None
+    
     extras: dict[str, Any] = Field(default_factory=dict)

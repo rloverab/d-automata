@@ -35,7 +35,7 @@ class CounterStore:
     @staticmethod
     def _unpack_save_result(save_result) -> tuple[str, str]:
         if isinstance(save_result, tuple) and len(save_result) == 3:
-            ok, doc_id, rev = save_result
+            doc_id, ok, rev = save_result
             if not ok or not doc_id:
                 raise RuntimeError(f"CouchDB no confirmó el guardado: {save_result!r}")
             return str(doc_id), str(rev)

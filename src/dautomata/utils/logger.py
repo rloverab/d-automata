@@ -19,7 +19,8 @@ class _NoiseFilter(logging.Filter):
 
 
 class _ConsoleOpsFilter(logging.Filter):
-    """Muestra WARNING/ERROR/CRITICAL y solo INFO operativos relevantes en consola."""
+    """Consola: eventos operativos clave + advertencias/errores graves.
+    El ruido rutinario de reconexión se oculta en consola pero SÍ va al archivo."""
 
     OPS_TOKENS = (
         "Ejecutando trade",
@@ -28,23 +29,42 @@ class _ConsoleOpsFilter(logging.Filter):
         "Ronda finalizada",
         "DURACIÓN ACTUALIZADA",
         "INVERSIÓN DE SEÑAL ACTUALIZADA",
-        "Desconexión",
-        "reconect",
-        "Reconect",
-        "zombie",
+        "COOLDOWN",                 # activación / omisión / fin
+        "Cooldown",
+        "TRAILING GLOBAL LIMITS",   # desplazamiento de límites globales
+        "TAKE PROFIT GLOBAL",
+        "STOP LOSS GLOBAL",
         "Take Profit",
         "Stop Loss",
         "Early Exit",
         "Trailing Stop",
-        "reconex",   # cubre "reconexión", "reconectando", etc.
-        "Reconex",   # cubre "Reconexión exitosa"
+        "zombie",
+        "ALERTA",
+        "supervivencia",
+        "fallo fatal",
+        "Deteniendo motor",
+        "Desconexión",
+    )
+
+    # Reconexión rutinaria y exitosa: se oculta en consola (cualquier nivel),
+    # pero el RotatingFileHandler la conserva íntegra para auditoría.
+    ROUTINE_NOISE = (
+        "Intento de reconexión",
+        "Intentando reconexión",
+        "Reconexión exitosa",
+        "Conexión cerrada por el servidor",
+        "Conexión caída",
+        "HEALTH_CHECK_PASSED",
+        "Recuperación completa",
     )
 
     def filter(self, record: logging.LogRecord) -> bool:
+        msg = record.getMessage()
+        if any(tok in msg for tok in self.ROUTINE_NOISE):
+            return False
         if record.levelno >= logging.WARNING:
             return True
         if record.levelno == logging.INFO:
-            msg = record.getMessage()
             return any(tok in msg for tok in self.OPS_TOKENS)
         return False
 
