@@ -174,6 +174,7 @@ async def run_trading(
         mode=reconnection_mode,
         strategy_name=strategy_name,
         profile=profile,
+        persist_rounds=True
     )
 
     shutdown_event = asyncio.Event()

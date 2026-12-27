@@ -42,6 +42,21 @@ def _build_volatility_regime_v2(params: dict) -> Filter:
     from dautomata.filters.volatility_regime_spike import VolatilityRegimeSpikeFilter
     return VolatilityRegimeSpikeFilter(**params)
 
+def _build_calibrated_prob(params): 
+    from dautomata.filters.calibrated_prob_gate import CalibratedProbGate
+    return CalibratedProbGate(**params)
+
+def _build_entropy_tier(params):
+    from dautomata.filters.entropy_tier_gate import EntropyTierGate
+    return EntropyTierGate(**params)
+
+def _build_circuit_breaker(params):
+    from dautomata.filters.round_circuit_breaker import RoundCircuitBreaker
+    return RoundCircuitBreaker(**params)
+
+def _build_session_guard(params):
+    from dautomata.filters.session_guard import SessionGuard
+    return SessionGuard(**params)
 
 REGISTRY: dict[str, Callable[[dict], Filter]] = {
     "volatility": _build_volatility,
@@ -49,6 +64,10 @@ REGISTRY: dict[str, Callable[[dict], Filter]] = {
     "volatility_regime": _build_volatility_regime,
     "volatility_regime_spike": _build_volatility_regime_v2,
     "volatility_regime_v2": _build_volatility_regime_v2,  # alias histórico
+    "calibrated_prob_gate": _build_calibrated_prob,
+    "entropy_tier_gate": _build_entropy_tier,
+    "round_circuit_breaker": _build_circuit_breaker,
+    "session_guard": _build_session_guard,
 }
 
 

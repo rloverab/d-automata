@@ -172,6 +172,7 @@ class TradingEngine:
         self._cooldown_signals_omitted = 0
         self._cooldown_until_epoch: Optional[float] = None
         self._seconds_per_tick = 0.0
+        self._consecutive_lost_rounds = 0   # contador POR RONDA (distinto de _consecutive_losses, que es por trade)
 
         # Optimizador de duración y polaridad de señal
         self._optimizer_enabled = False
@@ -275,7 +276,20 @@ class TradingEngine:
     # --- wrappers de delegación ---
     async def _prepare_startup_round(self): return await self.round_manager.prepare_startup()
     async def _initialize_new_round(self):  return await self.round_manager.initialize_new()
-    async def _finalize_round(self, reason): await self.round_manager.finalize(reason)
+    def _note_round_closed(self) -> None:
+        results = list(self.trade_results)
+        if not results:                      # ronda sin trades (p.ej. límites): no cuenta
+            return
+        wins = sum(1 for r in results if r == "win")
+        losses = sum(1 for r in results if r == "loss")
+        if wins > 0:
+            self._consecutive_lost_rounds = 0
+        elif losses > 0:                     # política de draws: ronda solo-draw NO cuenta como perdida
+            self._consecutive_lost_rounds += 1
+
+    async def _finalize_round(self, reason):
+        self._note_round_closed()            # ANTES de finalizar/rotar (initialize_new hace trade_results.clear())
+        await self.round_manager.finalize(reason)
     def _has_active_round_state(self):      return self.round_manager.has_active()
 
     async def start(self) -> None:
@@ -670,6 +684,12 @@ class TradingEngine:
 
                 signals_generated += 1
 
+                signal.extras["_ctx"] = {
+                    "round_step": len(self.trade_results),
+                    "consecutive_lost_rounds": self._consecutive_lost_rounds,
+                    "in_cooldown": self._in_cooldown,
+                }
+
                 for flt in self.filters:
                     signal = flt(signal)
                     if signal is None:
@@ -921,7 +941,7 @@ class TradingEngine:
                     remaining_capital=float(self.remaining_capital),
                     entry_epoch=entry_epoch,
                     exit_epoch=exit_epoch,
-                    extras=dict(getattr(signal, "extras", None) or {}),
+                    extras={k: v for k, v in (getattr(signal, "extras", None) or {}).items() if k != "_ctx"},
                 )
 
                 saved_trade = await asyncio.to_thread(self.trade_store.save_trade, trade_record)

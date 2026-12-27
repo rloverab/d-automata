@@ -116,6 +116,7 @@ class BacktestEngine:
         self._in_cooldown: bool = False
         self._cooldown_omitted: int = 0
         self._consecutive_losses: int = 0
+        self._consecutive_lost_rounds: int = 0
 
         self._open_trades: List[_OpenTrade] = []
         self._cooldown_tasks: List[_CooldownTask] = []
@@ -178,7 +179,13 @@ class BacktestEngine:
             if signal.duration_unit != "t":
                 self._f.skipped_duration_unit += 1
                 continue
-
+            
+            signal.extras["_ctx"] = {
+                "round_step": len(self.trade_results),
+                "consecutive_lost_rounds": self._consecutive_lost_rounds,
+                "in_cooldown": self._in_cooldown,
+            }
+            
             filtered: Optional[Signal] = signal
             for flt in self.filters:
                 filtered = flt(filtered)
@@ -312,6 +319,13 @@ class BacktestEngine:
         losses = sum(1 for r in results if r == "loss")
         draws = sum(1 for r in results if r == "draw")
         outcome = "win" if pnl > 0 else ("loss" if pnl < 0 else "flat")
+        
+        if results:
+            if wins > 0:
+                self._consecutive_lost_rounds = 0
+            elif losses > 0:
+                self._consecutive_lost_rounds += 1
+        
         self._rounds.append(RoundSummary(
             round_id=self._round_id or 0, start_epoch=self.round_start_epoch, end_epoch=end_epoch,
             initial_capital=round(self.initial_round_capital, 2),

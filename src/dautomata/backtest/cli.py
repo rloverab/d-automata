@@ -18,6 +18,7 @@ from dautomata.backtest.formatter import format_single_report, format_sweep_repo
 from dautomata.backtest.runner import export_run, run_sweep
 from dautomata.config.strategies_config import load_strategy
 from dautomata.config.risk_config import load_risk_config
+from dautomata.filters.factory import load_filters
 from dautomata.strategies import STRATEGY_REGISTRY
 
 # Mapeo de atajos a nombres canónicos
@@ -134,6 +135,7 @@ def run(args: argparse.Namespace) -> None:
 
     def factory():
         return load_strategy(key, profile=args.profile, overrides=overrides)
+    ff = lambda: load_filters(profile=args.profile)   # fábrica, NO lista compartida
 
     ticks = (load_ticks_file(args.ticks_file) if args.ticks_file
              else asyncio.run(fetch_ticks(args.symbol, args.fetch)))
@@ -157,7 +159,7 @@ def run(args: argparse.Namespace) -> None:
     out_dir = Path(args.out_dir or f"exports/{args.symbol}_{datetime.now():%Y%m%d_%H%M%S}")
 
     if len(durations) == 1:
-        engine = BacktestEngine(cfg.model_copy(update={"duration": durations[0]}), factory(), ticks=ticks)
+        engine = BacktestEngine(cfg.model_copy(update={"duration": durations[0]}), factory(), filters=ff(), ticks=ticks)
         report = engine.run()
         export_run(report, out_dir, f"{key}_dur{durations[0]}")
         
@@ -168,7 +170,7 @@ def run(args: argparse.Namespace) -> None:
         if args.json_output:  # Nuevo flag opcional
             print(json.dumps(report.performance.model_dump(), indent=2))
     else:
-        sweep = run_sweep(ticks, factory, cfg, durations=durations, inverted_options=(cfg.inverted_signal,), strategy_name=key)
+        sweep = run_sweep(ticks, factory, cfg, durations=durations, inverted_options=(cfg.inverted_signal,), filters_factory=ff, strategy_name=key)
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / "sweep.json").write_text(sweep.model_dump_json(indent=2), encoding="utf-8")
         
