@@ -12,8 +12,8 @@ risk:
   max_concurrent_trades: 1
   use_streak_inversion: false
   streak_inversion_threshold: 3
-  use_cooldown: true
-  cooldown_threshold: 3
+  use_cooldown: false
+  cooldown_threshold: 5
   cooldown_omissions: 3
   inverted_signal: false
 

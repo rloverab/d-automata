@@ -1,3 +1,9 @@
+risk:
+  initial_capital: 100.0
+  round_allocation: 15.0
+  max_trades: 3
+  streak_inversion_threshold: 4
+  
 strategies:
   shannon_entropy:
     min_prefix_samples: 8

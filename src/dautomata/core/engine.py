@@ -292,6 +292,29 @@ class TradingEngine:
 
     def _has_active_round_state(self): return self.round_manager.has_active()
 
+    def _note_round_closed(self) -> None:
+        """Actualiza el contador de rondas perdidas consecutivas (por RONDA, no por trade).
+
+        Se invoca ANTES de round_manager.finalize(), mientras el capital y los
+        resultados de la ronda siguen intactos. El wrapper _finalize_round ya
+        garantiza idempotencia (solo entra si hay ronda activa), así que una ronda
+        nunca se cuenta dos veces aunque dos callers intenten cerrarla.
+
+        Criterio: PnL neto de la ronda. Con la martingala de recuperación, una ronda
+        que alcanza su target cierra en positivo; una que agota max_trades cierra en
+        negativo. net == 0 (ronda neutra) no altera la racha.
+        """
+        net = float(self.remaining_capital - self.initial_round_capital)
+        if net > 0:
+            self._consecutive_lost_rounds = 0
+        elif net < 0:
+            self._consecutive_lost_rounds += 1
+
+        logger.debug(
+            "📊 Ronda cerrada | PnL neto: %.2f | Rondas perdidas consecutivas: %d",
+            net, self._consecutive_lost_rounds,
+        )
+
     async def _rotate_round(self, reason: str, *, force: bool = False) -> bool:
         """Sección crítica única de rotación. force=True para decisiones explícitas
         (early-exit / trailing) que no derivan del estado del bet."""
@@ -763,35 +786,7 @@ class TradingEngine:
             except Exception as e:
                 logger.error("❌ Error en consumer: %s", e, exc_info=True)
                 await asyncio.sleep(1.0)
-    
-
-    async def _execute_cooldown_for_signal(
-        self, signal: Signal, seconds_per_tick: float = 1.0
-    ) -> None:
-        """Ejecuta un período de cooldown para una señal específica."""
-        try:
-            cooldown_seconds = signal.duration * seconds_per_tick
-            logger.debug(
-                "⏸️ Cooldown virtual: Esperando %.0fs (señal de %s ticks)",
-                cooldown_seconds,
-                signal.duration,
-            )
-            await asyncio.sleep(cooldown_seconds)
-
-            self._cooldown_signals_omitted += 1
-            if self._cooldown_signals_omitted >= self._cooldown_omissions:
-                logger.info(
-                    "✅ COOLDOWN FINALIZADO: %d señales omitidas. Reanudando operativa normal.",
-                    self._cooldown_omissions,
-                )
-                self._in_cooldown = False
-                self._cooldown_signals_omitted = 0
-                self._consecutive_losses = 0
-
-        except asyncio.CancelledError:
-            logger.debug("⏹️ Cooldown virtual cancelado")
-        except Exception as e:
-            logger.error("❌ Error durante cooldown virtual: %s", e, exc_info=True)
+       
     async def _execute_cooldown_for_signal(
         self, signal: Signal, seconds_per_tick: float = 1.0
     ) -> None:
