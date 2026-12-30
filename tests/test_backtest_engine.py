@@ -42,12 +42,12 @@ def test_entry_delay_y_exit():
     assert r.performance.final_balance == 42.91
     assert r.round_details[0].close_reason == "TARGET_WINS_REACHED"
 
-def test_draw_reembolso_no_consume_paso():
+def test_tie_loss_call_consume_paso():
     r = run({60: ("CALL", 3), 80: ("CALL", 3)}, make_ticks(120, {84: 101.0}))
     t0, t1 = r.trades
-    assert t0.result == "draw" and t0.pnl == 0.0
-    assert t0.stake == t1.stake == 3.22
-    assert r.round_details[0].results == ["draw", "win"]
+    assert t0.result == "loss" and t0.pnl == -3.22
+    assert [t.stake for t in r.trades] == [3.22, 6.78]
+    assert r.round_details[0].results == ["loss", "win"]
 
 def test_recovery_all_in():
     r = run({60: ("CALL", 3), 80: ("CALL", 3)}, make_ticks(120, {64: 99.0, 84: 101.0}))

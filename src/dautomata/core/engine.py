@@ -21,6 +21,7 @@ from dautomata.config.strategies_config import load_strategy
 from dautomata.config.risk_config import RiskConfig, load_risk_config
 from dautomata.core.models import Signal
 from dautomata.core.round_manager import RoundManager
+from dautomata.core.settlement import classify_tick_outcome
 from dautomata.db.manager import create_manager_from_settings
 from dautomata.db.models import TradeRecord
 from dautomata.db.round_store import RoundStore
@@ -818,13 +819,8 @@ class TradingEngine:
 
                 if entry_tick is not None and exit_tick is not None:
                     entry_price = float(entry_tick.quote)
-                    exit_price = float(exit_tick.quote)
-                    if signal.direction == "CALL":
-                        result = "win" if exit_price > entry_price else "loss"
-                    elif signal.direction == "PUT":
-                        result = "win" if exit_price < entry_price else "loss"
-                    else:
-                        result = "draw"
+                    exit_price = float(exit_tick.quote)                    
+                    result = classify_tick_outcome(signal.direction, entry_price, exit_price)
                     await self._save_cooldown_trade_to_db(signal, entry_tick, exit_tick, result)
                     logger.info(
                         "🧪 COOLDOWN simulado: %s | entry=%.5f exit=%.5f → %s",

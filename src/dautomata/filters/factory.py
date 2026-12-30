@@ -58,6 +58,16 @@ def _build_session_guard(params):
     from dautomata.filters.session_guard import SessionGuard
     return SessionGuard(**params)
 
+def _build_saturated_prob(params: dict) -> Filter:
+    from dautomata.filters.saturated_prob_gate import SaturatedProbGate
+    return SaturatedProbGate(**params)
+
+def _build_momentum_confirmation(params: dict) -> Filter:
+    from dautomata.filters.momentum_confirmation_gate import MomentumConfirmationGate
+    p = dict(params)
+    if "directions" in p: p["directions"] = tuple(p["directions"])
+    return MomentumConfirmationGate(**p)
+
 REGISTRY: dict[str, Callable[[dict], Filter]] = {
     "volatility": _build_volatility,
     "spread_trend": _build_spread_trend,
@@ -68,6 +78,8 @@ REGISTRY: dict[str, Callable[[dict], Filter]] = {
     "entropy_tier_gate": _build_entropy_tier,
     "round_circuit_breaker": _build_circuit_breaker,
     "session_guard": _build_session_guard,
+    "saturated_prob_gate": _build_saturated_prob,
+    "momentum_confirmation_gate": _build_momentum_confirmation,
 }
 
 

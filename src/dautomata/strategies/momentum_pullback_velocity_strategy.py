@@ -23,6 +23,9 @@ class MomentumPullbackVelocityConfig(BaseModel):
     )
     default_pip_size: int = Field(default=2, ge=0, le=8, description="Fallback por instrumento")
     default_duration: int = Field(default=1, ge=1, le=10)
+
+    inverted_signal: bool = Field(default=False, description="Invertir señal (Experimental)")
+
     
 
 class MomentumPullbackVelocityStrategy(Strategy):
@@ -74,6 +77,7 @@ class MomentumPullbackVelocityStrategy(Strategy):
         self.impulse_ticks = self.config.impulse_ticks
         self.min_velocity_ratio = self.config.min_velocity_ratio
         self.pip_size = self.config.pip_size
+        self.inverted_signal = self.config.inverted_signal
 
     def get_signal(
         self,
@@ -134,7 +138,7 @@ class MomentumPullbackVelocityStrategy(Strategy):
             direction = "PUT" if impulse_dominates else "CALL"
             pattern = "bearish_pullback"
 
-        if inverted_signal:
+        if inverted_signal or self.inverted_signal:
             direction = "PUT" if direction == "CALL" else "CALL"
 
         return Signal(
@@ -151,7 +155,7 @@ class MomentumPullbackVelocityStrategy(Strategy):
                 impulse_dominates=impulse_dominates,
                 pip_size=pip_size,
                 signal_epoch=getattr(window[-1], "epoch", None),
-                inverted_signal=inverted_signal,
+                # inverted_signal=inverted_signal,
             ),
         )
 

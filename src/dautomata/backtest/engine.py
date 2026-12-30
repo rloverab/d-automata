@@ -4,7 +4,7 @@ BacktestEngine v2 — Reconstrucción determinista alineada con TradingEngine.
 Contrato de paridad con live:
   1. Señal en T, entrada en T+entry_delay_ticks (default 1). Exit = entry + signal.duration.
   2. Contabilidad LIVE: el stake NO se reserva al entrar; remaining_capital += profit al liquidar.
-  3. Draw (exit == entry) -> profit 0, resultado "draw" (Deriv reembolsa stake en rise/fall).
+  3. Tie (exit == spot) -> pérdida del stake (tie=loss, paridad live; core.settlement).
   4. Rotación de rondas post-trade (_evaluate_round_completion) y por tick (_ensure_active_round).
      Primera ronda con inicialización perezosa (como _has_active_round_state en el consumer).
   5. Cooldown = omisión de señales; cada omisión ocupa un slot de concurrencia durante
@@ -28,6 +28,7 @@ from typing import Any, Dict, List, Optional
 
 from derivpy import Tick
 from dautomata.core.models import Signal
+from dautomata.core.settlement import settle_tick_contract
 from dautomata.filters.base import Filter
 from dautomata.inverter.loss_streak_inverter import LossStreakInverter
 from dautomata.risk.recovery_matrix_calculator import RecoveryMatrixCalculator
@@ -185,7 +186,7 @@ class BacktestEngine:
                 "consecutive_lost_rounds": self._consecutive_lost_rounds,
                 "in_cooldown": self._in_cooldown,
             }
-            
+
             filtered: Optional[Signal] = signal
             for flt in self.filters:
                 filtered = flt(filtered)
@@ -384,14 +385,12 @@ class BacktestEngine:
     def _resolve_trade(self, trade: _OpenTrade) -> None:
         exit_tick = self._ticks[trade.exit_idx]
         entry_tick = self._ticks[trade.entry_idx]
-        if exit_tick.quote == trade.entry_price:
-            result, pnl = "draw", 0.0
-        elif ((trade.direction == "CALL" and exit_tick.quote > trade.entry_price)
-              or (trade.direction == "PUT" and exit_tick.quote < trade.entry_price)):
-            result = "win"
-            pnl = round(trade.stake * (self.cfg.payout_pct / 100.0), 2)
-        else:
-            result, pnl = "loss", -trade.stake
+        
+        settlement = settle_tick_contract(
+            direction=trade.direction, spot=trade.entry_price,
+            exit_quote=exit_tick.quote, stake=trade.stake, payout_pct=self.cfg.payout_pct,
+        )
+        result, pnl = settlement.result, settlement.profit
 
         self.balance = round(self.balance + pnl, 2)
         self.remaining_capital = round(self.remaining_capital + pnl, 2)

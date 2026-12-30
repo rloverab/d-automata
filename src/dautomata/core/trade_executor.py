@@ -147,6 +147,8 @@ class TradeExecutor:
                 return
 
             # --- A partir de aquí, el trade ESTÁ liquidado. ---
+            # tie=loss: en rise/fall el broker liquida exit==spot con profit<0 => "loss".
+            # "draw" solo sobreviviría ante un reembolso real profit==0 (no observado).
             profit = float(getattr(contract, "profit", 0.0) or 0.0)
             if profit > 0:
                 result: TradeResult = "win"
