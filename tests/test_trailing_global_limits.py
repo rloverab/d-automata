@@ -7,6 +7,7 @@ from dautomata.config.risk_config import RiskConfig
 from dautomata.core import engine as engine_mod
 from dautomata.core.engine import TradingEngine
 from derivpy.reconnection import ReconnectionMode
+from dautomata.core.models import Signal
 from dautomata.strategies.base import Strategy
 
 
@@ -154,4 +155,34 @@ def test_no_se_crean_rondas_tras_shutdown(make_engine):
         e._stopped = True
         assert await e._initialize_new_round() is False
         # assert: round_store.save_round NO fue invocado
+    asyncio.run(scenario())
+
+def test_cooldown_simulado_alimenta_inverter(make_engine, monkeypatch):
+    async def scenario():
+        e = make_engine(balance=10000.0,
+                        use_streak_inversion=True, streak_inversion_threshold=2,
+                        use_cooldown=True, cooldown_threshold=2, cooldown_omissions=4)
+        async def _noop(*a, **k): return None
+        monkeypatch.setattr(e, "_save_cooldown_trade_to_db", _noop)
+
+        from types import SimpleNamespace
+        def tick(ep, q): return SimpleNamespace(epoch=ep, quote=q)
+
+        e._in_cooldown = True
+        e._seconds_per_tick = 1.0
+        assert e._inverted_signal is False
+
+        for k in range(2):
+            base = 1000 + k * 100
+            e.last_update = tick(base, 100.0)
+            e.ticks_buffer.clear()
+            # entry = primer tick posterior (101.0); exit = 3 ticks después (100.0) → CALL pierde
+            e.ticks_buffer.extend([
+                tick(base, 100.0), tick(base + 1, 101.0), tick(base + 2, 100.5),
+                tick(base + 3, 100.2), tick(base + 4, 100.0),
+            ])
+            await e._execute_cooldown_for_signal(Signal(direction="CALL", duration=3), 1.0)
+
+        assert e._inverted_signal is True           # 2 pérdidas virtuales → flip
+        assert e.streak_inverter.total_flips == 1
     asyncio.run(scenario())

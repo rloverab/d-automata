@@ -821,6 +821,26 @@ class TradingEngine:
                     entry_price = float(entry_tick.quote)
                     exit_price = float(exit_tick.quote)                    
                     result = classify_tick_outcome(signal.direction, entry_price, exit_price)
+
+                    if not self._optimizer_invert_enabled:
+                        new_inverted = self.streak_inverter.record_outcome(
+                            outcome=result, current_inverted=self._inverted_signal
+                        )
+                        if new_inverted != self._inverted_signal:
+                            logger.info(
+                                "🔀 INVERSIÓN DE SEÑAL (cooldown): racha de pérdidas virtuales "
+                                "alcanzó %d → polaridad %s",
+                                self._streak_inversion_threshold,
+                                "INVERTIDA" if new_inverted else "NORMAL",
+                            )
+                        self._inverted_signal = new_inverted
+
+                    await self._save_cooldown_trade_to_db(signal, entry_tick, exit_tick, result)
+                    logger.info(
+                        "🧪 COOLDOWN simulado: %s | entry=%.5f exit=%.5f → %s",
+                        signal.direction, entry_price, exit_price, result,
+                    )
+                    
                     await self._save_cooldown_trade_to_db(signal, entry_tick, exit_tick, result)
                     logger.info(
                         "🧪 COOLDOWN simulado: %s | entry=%.5f exit=%.5f → %s",

@@ -7,8 +7,13 @@ Contrato de paridad con live:
   3. Tie (exit == spot) -> pérdida del stake (tie=loss, paridad live; core.settlement).
   4. Rotación de rondas post-trade (_evaluate_round_completion) y por tick (_ensure_active_round).
      Primera ronda con inicialización perezosa (como _has_active_round_state en el consumer).
-  5. Cooldown = omisión de señales; cada omisión ocupa un slot de concurrencia durante
-     signal.duration ticks (equivalente a _execute_cooldown_for_signal).
+  5. Cooldown = omisión de señales; cada omisión ocupa un slot de concurrencia hasta su
+     exit virtual: end_idx = entry_idx + duration (entry_idx = i + entry_delay_ticks),
+     en paridad con _execute_cooldown_for_signal (la tarea live vive hasta el tick de
+     exit, no hasta entry + duration - 1). Al completarse, el resultado virtual se
+     clasifica con core.settlement (tie=loss) y alimenta al LossStreakInverter igual
+     que un trade real; no afecta capital, trade_results ni _consecutive_losses
+     (la racha del inverter es un contador independiente).
   6. Early Exit / Trailing / Viabilidad delegados al RecoveryMatrixCalculator real.
   7. SL/TP globales por nivel absoluto de balance: post-trade y al iniciar ronda.
 
@@ -28,7 +33,7 @@ from typing import Any, Dict, List, Optional
 
 from derivpy import Tick
 from dautomata.core.models import Signal
-from dautomata.core.settlement import settle_tick_contract
+from dautomata.core.settlement import settle_tick_contract, classify_tick_outcome
 from dautomata.filters.base import Filter
 from dautomata.inverter.loss_streak_inverter import LossStreakInverter
 from dautomata.risk.recovery_matrix_calculator import RecoveryMatrixCalculator
@@ -62,6 +67,9 @@ class _OpenTrade:
 @dataclass
 class _CooldownTask:
     end_idx: int
+    direction: str = "CALL"
+    entry_idx: int = 0
+    duration: int = 0
 
 
 @dataclass
@@ -198,7 +206,13 @@ class BacktestEngine:
 
             if self._in_cooldown:
                 self._f.signals_omitted_cooldown += 1
-                self._cooldown_tasks.append(_CooldownTask(end_idx=i + filtered.duration))
+                entry_idx = i + self.cfg.entry_delay_ticks
+                self._cooldown_tasks.append(_CooldownTask(
+                    end_idx=entry_idx + filtered.duration,   # ocupación = hasta el exit virtual (paridad live)
+                    direction=filtered.direction,
+                    entry_idx=entry_idx,
+                    duration=filtered.duration,
+                ))
                 continue
 
             if self._round_id is None:
@@ -375,6 +389,15 @@ class BacktestEngine:
         done = [ct for ct in self._cooldown_tasks if ct.end_idx <= i]
         for ct in done:
             self._cooldown_tasks.remove(ct)
+            # NUEVO: liquidar el trade virtual y alimentar al inverter (paridad con live)
+            virtual = classify_tick_outcome(
+                ct.direction,
+                self._ticks[ct.entry_idx].quote,
+                self._ticks[ct.end_idx].quote,
+            )
+            self._inverted_signal = self.streak_inverter.record_outcome(
+                outcome=virtual, current_inverted=self._inverted_signal
+            )
             self._f.cooldown_omissions_completed += 1
             self._cooldown_omitted += 1
             if self._cooldown_omitted >= self.cfg.cooldown_omissions:
