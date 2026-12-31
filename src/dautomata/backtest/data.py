@@ -1,10 +1,8 @@
 """Carga y saneamiento de ticks. Fuentes: JSONL/CSV (TickExporter) o API Deriv (async)."""
 from __future__ import annotations
 
-import asyncio
 import csv
 import logging
-import math
 from pathlib import Path
 from typing import List, Optional, Tuple
 
@@ -74,30 +72,17 @@ def load_ticks_file(filepath: str | Path) -> List[Tick]:
 
 
 async def fetch_ticks(symbol: str, count: Optional[int] = 5000, pause: float = 0.3) -> List[Tick]:
-    """Descarga hasta `count` ticks. None => default 5000 (defensa ante CLIs que pasan None)."""
+    """Descarga vía el fetcher compartido (utils.tick_fetcher): una sola implementación.
+
+    Hereda reintentos con backoff, guarda de progreso y dedup por epoch.
+    Mantiene el contrato previo: None => 5000; count < 1 => ValueError.
+    """
     if count is None:
         count = 5000
     if count < 1:
         raise ValueError(f"count debe ser >= 1 (recibido: {count})")
-    
-    from derivpy import MarketDataClient
-    client = MarketDataClient()
-    try:
-        await client.connect()
-        all_ticks: List[Tick] = []
-        if count > 1000:
-            batches = math.ceil(count / 1000)
-            end = "latest"
-            for _ in range(batches):
-                batch_size = min(1000, count - len(all_ticks))
-                ts, _ = await client.get_ticks(symbol=symbol, count=batch_size, end=end)
-                if not ts:
-                    break
-                all_ticks = ts + all_ticks
-                end = ts[0].epoch - 1
-                await asyncio.sleep(pause)
-        else:
-            all_ticks, _ = await client.get_ticks(symbol=symbol, count=count)
-        return sorted(all_ticks, key=lambda t: t.epoch)
-    finally:
-        await client.disconnect()
+
+    # Import perezoso: evita cualquier ciclo de import en tiempo de carga.
+    from dautomata.utils.tick_fetcher import fetch_ticks as _shared_fetch
+
+    return await _shared_fetch(symbol, count, pause)

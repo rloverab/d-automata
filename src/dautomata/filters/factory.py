@@ -68,6 +68,10 @@ def _build_momentum_confirmation(params: dict) -> Filter:
     if "directions" in p: p["directions"] = tuple(p["directions"])
     return MomentumConfirmationGate(**p)
 
+def _build_trend_regime(params: dict) -> Filter:
+    from dautomata.filters.trend_regime_filter import TrendRegimeFilter
+    return TrendRegimeFilter(**params)
+
 REGISTRY: dict[str, Callable[[dict], Filter]] = {
     "volatility": _build_volatility,
     "spread_trend": _build_spread_trend,
@@ -80,6 +84,7 @@ REGISTRY: dict[str, Callable[[dict], Filter]] = {
     "session_guard": _build_session_guard,
     "saturated_prob_gate": _build_saturated_prob,
     "momentum_confirmation_gate": _build_momentum_confirmation,
+    "trend_regime": _build_trend_regime,
 }
 
 

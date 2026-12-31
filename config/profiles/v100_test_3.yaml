@@ -1,7 +1,7 @@
 risk:
   payout_pct: 90.0
   initial_capital: 10000.0
-  round_allocation: 5.0
+  round_allocation: 15.0
   max_trades: 3
   target_wins: 1
   min_bet: 0.35
@@ -10,7 +10,7 @@ risk:
   use_trailing_global_limits: true
   trailing_global_step: 40
   max_concurrent_trades: 1
-  use_streak_inversion: true
+  use_streak_inversion: false
   streak_inversion_threshold: 1
   use_cooldown: false
   cooldown_threshold: 3
@@ -69,7 +69,33 @@ strategies:
     default_duration: 1
 
 filters:
-  - name: saturated_prob_gate
-    params: {max_prob: 0.90, entry_only: true}
-  - name: momentum_confirmation_gate
-    params: {min_run: 3, directions: [CALL], entry_only: true}
+  # - name: saturated_prob_gate
+  #   params: {max_prob: 0.95, entry_only: true}
+  # - name: momentum_confirmation_gate # ZScoreReversionStrategy
+  #   params: {min_run: 3, directions: [CALL, PUT], entry_only: true}
+  - name: trend_regime # VolatilitySqueezeStrategy
+    params:
+      window: 20 #20
+      min_efficiency: 0.30 # 0.30
+      min_net_move_ratio: 2.0
+      require_slope_agreement: true
+      entry_only: true
+      on_insufficient_data: REJECT
+      policy:
+        UP:    { CALL: PASS,   PUT: REJECT }
+        DOWN:  { CALL: REJECT, PUT: PASS }
+        # UP:    { CALL: REJECT,   PUT: PASS }
+        # DOWN:  { CALL: PASS, PUT: REJECT }
+        # UP:    { CALL: REJECT,   PUT: REJECT }
+        # DOWN:  { CALL: REJECT, PUT: REJECT }
+        RANGE: { CALL: PASS,   PUT: PASS }   # ← clave: no bloquear el lateral
+        # RANGE: { CALL: REJECT,   PUT: REJECT }   # ← clave: no bloquear el lateral
+  # - name: trend_regime
+  #   params:
+  #     window: 30
+  #     min_efficiency: 0.45
+  #     min_net_move_ratio: 3.0
+  #     policy:
+  #       UP:    { CALL: REJECT, PUT: INVERT }  # alcista + CALL se rechaza; + PUT se invierte a CALL
+  #       DOWN:  { CALL: INVERT, PUT: REJECT }
+  #       RANGE: { CALL: PASS,   PUT: PASS }

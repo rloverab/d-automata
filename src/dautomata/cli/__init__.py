@@ -37,7 +37,7 @@ from dautomata.backtest.cli import _resolve_strategy as resolve_strategy
 from dautomata.metrics import cli as metrics_cli
 from dautomata.strategies import STRATEGY_REGISTRY
 from dautomata.exporters.ticks import TickExporter
-from dautomata.utils.tick_fetcher import fetch_ticks
+from dautomata.utils.tick_fetcher import TickRangeSpec, fetch_ticks
 
 logger = logging.getLogger(__name__)
 
@@ -254,11 +254,28 @@ def build_parser() -> argparse.ArgumentParser:
         help="Símbolo del subyacente (ej: 1HZ10V, R_100). Default: 1HZ10V"
     )
     f.add_argument(
-        "-c", "--count", 
-        type=int, 
-        default=5000, 
+        "-c", "-n", "--count",
+        type=int,
+        default=None,
         metavar="N",
-        help="Cantidad de ticks a descargar (múltiplo de 1000 recomendado). Default: 5000"
+        help="Cantidad de ticks. Sin anchors: últimos N (default 5000). "
+             "Con --to-epoch: N hacia atrás desde ese tick. "
+             "Con --from-epoch: N hacia adelante. No combinar con ambos anchors."
+    )
+    f.add_argument(
+        "--from-epoch", "--start-epoch",
+        dest="from_epoch", type=int, default=None, metavar="EPOCH",
+        help="Primer tick del rango (epoch UNIX, inclusivo)."
+    )
+    f.add_argument(
+        "--to-epoch", "--end-epoch",
+        dest="to_epoch", type=int, default=None, metavar="EPOCH",
+        help="Último tick del rango (epoch UNIX, inclusivo)."
+    )
+    f.add_argument(
+        "--max-ticks",
+        type=int, default=200_000, metavar="N",
+        help="Tope de seguridad para --from-epoch + --to-epoch. Default: 200000"
     )
     f.add_argument(
         "--format", 
@@ -320,9 +337,21 @@ def main() -> None:
             out_dir = Path(args.out_dir or f"exports/{args.symbol}_{run_tag}")
             out_dir.mkdir(parents=True, exist_ok=True)
             
-            logger.info("⏳ Descargando %d ticks de %s...", args.count, args.symbol)
-            # Asume que fetch_ticks está importado de utils.tick_fetcher
-            ticks = asyncio.run(fetch_ticks(args.symbol, args.count, args.pause))
+            spec = TickRangeSpec(
+                count=args.count, from_epoch=args.from_epoch,
+                to_epoch=args.to_epoch, max_ticks=args.max_ticks,
+            )
+            logger.info(
+                "⏳ Descargando ticks de %s | modo=%s | objetivo=%d",
+                args.symbol, spec.mode, spec.target,
+            )
+            ticks = asyncio.run(
+                fetch_ticks(
+                    args.symbol, args.count, args.pause,
+                    from_epoch=args.from_epoch, to_epoch=args.to_epoch,
+                    max_ticks=args.max_ticks,
+                )
+            )
             
             if not ticks:
                 logger.error("❌ No se obtuvieron ticks. Verifica DERIV_TOKEN en .env y el símbolo.")
