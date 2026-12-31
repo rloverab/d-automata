@@ -54,6 +54,17 @@ class TickExporter:
                 f.write(json.dumps(data) + '\n')
 
     @staticmethod
+    def to_json(
+        ticks: list["Tick"],
+        filepath: str,
+        exclude_fields: Optional[Iterable[str]] = None,
+        minified: bool = False,
+    ) -> None:
+        from dautomata.exporters.json_formats import write_json_array
+        rows = [TickExporter._get_dump_data(t, exclude_fields) for t in ticks]
+        write_json_array(rows, filepath, minified=minified)
+        
+    @staticmethod
     def to_csv(ticks: list['Tick'], filepath: str, exclude_fields: Optional[Iterable[str]] = None) -> None:
         """
         Exporta una lista de Ticks a un archivo CSV.

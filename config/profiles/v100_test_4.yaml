@@ -1,0 +1,144 @@
+risk:
+  payout_pct: 90.0
+  initial_capital: 10000.0
+  round_allocation: 15.0
+  max_trades: 3
+  target_wins: 1
+  min_bet: 0.35
+  stop_loss: 9960.0
+  take_profit: 10040.0
+  use_trailing_global_limits: true
+  trailing_global_step: 40
+  max_concurrent_trades: 1
+  use_streak_inversion: false
+  streak_inversion_threshold: 1
+  use_cooldown: false
+  cooldown_threshold: 3
+  cooldown_omissions: 3
+  inverted_signal: false
+
+strategies:
+  momentum_pullback_five: # 57.89%
+    momentum_ticks: 9
+    default_duration: 3
+  momentum_pullback_adaptive: # 50.31% - No tomar en cuenta aún
+    impulse_ticks: 3
+    default_duration: 10
+  momentum_pullback_velocity: # 55.45%
+    impulse_ticks: 5 #2
+    min_velocity_ratio: 1.90
+    inverted_signal: true
+    default_duration: 10
+  z_score_reversion: # 58.57%
+    short_window: 10 # 10
+    long_window: 200 # 200
+    z_threshold: 1.65 # 2.0
+    require_deceleration: true
+    default_duration: 4
+  volatility_squeeze: # 57.80% - Take profit por end of data
+    long_atr_window: 20 # 30
+    compression_ratio: 0.4 # 0.6
+    squeeze_ticks: 3
+    breakout_multiplier: 3.0
+    default_duration: 3
+  tick_imbalance: # 48.37%
+    window: 6
+    imbalance_threshold: 0.6
+    max_efficiency_ratio: 0.6
+    default_duration: 1
+  shannon_entropy: # 51.84%
+    window: 32
+    word_length: 3
+    entropy_threshold: 2.6
+    min_conditional_prob: 0.7
+    min_prefix_samples: 10
+    default_duration: 3
+  rise_fall_montecarlo: #48.16%
+    window_size: 500
+    threshold: 0.53
+    simulations: 10000
+    rng_seed: null
+    default_duration: 1
+  markov_tick: # 48.77%
+    estimated_window: 1000
+    feature_window: 15
+    prob_threshold: 0.56
+    low_vol_threshold: 0.000153
+    med_vol_threshold: 0.000182
+    reestimate_every_ticks: 200
+    default_duration: 1
+
+filters:
+  # - name: saturated_prob_gate
+  #   params: {max_prob: 0.95, entry_only: true}
+  # - name: momentum_confirmation_gate # ZScoreReversionStrategy
+  #   params: {min_run: 3, directions: [CALL, PUT], entry_only: true}
+  # - name: trend_regime # VolatilitySqueezeStrategy
+  #   params:
+  #     window: 20 #20
+  #     min_efficiency: 0.30 # 0.30
+  #     min_net_move_ratio: 2.0
+  #     require_slope_agreement: true
+  #     entry_only: true
+  #     on_insufficient_data: REJECT
+  #     policy:
+  #       UP:    { CALL: PASS,   PUT: REJECT }
+  #       DOWN:  { CALL: REJECT, PUT: PASS }
+  #       # UP:    { CALL: REJECT,   PUT: PASS }
+  #       # DOWN:  { CALL: PASS, PUT: REJECT }
+  #       # UP:    { CALL: REJECT,   PUT: REJECT }
+  #       # DOWN:  { CALL: REJECT, PUT: REJECT }
+  #       RANGE: { CALL: PASS,   PUT: PASS }   # ← clave: no bloquear el lateral
+  #       # RANGE: { CALL: REJECT,   PUT: REJECT }   # ← clave: no bloquear el lateral
+  # - name: trend_regime
+  #   params:
+  #     window: 30
+  #     min_efficiency: 0.45
+  #     min_net_move_ratio: 3.0
+  #     policy:
+  #       UP:    { CALL: REJECT, PUT: INVERT }  # alcista + CALL se rechaza; + PUT se invierte a CALL
+  #       DOWN:  { CALL: INVERT, PUT: REJECT }
+  #       RANGE: { CALL: PASS,   PUT: PASS }
+
+strategy_filters:
+  shannon_entropy:
+    mode: replace
+    chain:
+      - name: saturated_prob_gate
+        params: {max_prob: 0.95, entry_only: true}
+  z_score_reversion:
+    mode: replace # extend          # hereda la global (trend_regime) y añade la suya
+    chain:
+      - name: momentum_confirmation_gate
+        params: {min_run: 3, directions: [CALL, PUT], entry_only: true}
+  volatility_squeeze:
+    mode: replace
+    chain:
+      - name: trend_regime # VolatilitySqueezeStrategy
+        params:
+          window: 20 #20
+          min_efficiency: 0.30 # 0.30
+          min_net_move_ratio: 2.0
+          require_slope_agreement: true
+          entry_only: true
+          on_insufficient_data: REJECT
+          policy:
+            UP:    { CALL: PASS,   PUT: REJECT }
+            DOWN:  { CALL: REJECT, PUT: PASS }
+            # UP:    { CALL: REJECT,   PUT: PASS }
+            # DOWN:  { CALL: PASS, PUT: REJECT }
+            # UP:    { CALL: REJECT,   PUT: REJECT }
+            # DOWN:  { CALL: REJECT, PUT: REJECT }
+            RANGE: { CALL: PASS,   PUT: PASS }   # ← clave: no bloquear el lateral
+            # RANGE: { CALL: REJECT,   PUT: REJECT }   # ← clave: no bloquear el lateral
+
+ensemble:
+  mode: sequential
+  tie_policy: priority
+  duration_policy: median
+  max_duration_spread: 2
+  confidence_key: conditional_prob
+  strategies:
+    - {name: z_score_reversion, weight: 2.0}
+    - {name: momentum_pullback_five, weight: 1.0}
+    # - {name: tick_imbalance}

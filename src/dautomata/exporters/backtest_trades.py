@@ -58,6 +58,17 @@ class TradeExporter:
                 f.write(json.dumps(data, ensure_ascii=False, default=str) + "\n")
 
     @staticmethod
+    def to_json(
+        trades: Iterable[BacktestTrade],
+        filepath: str | Path,
+        exclude_fields: Optional[Iterable[str]] = None,
+        minified: bool = False,
+    ) -> None:
+        from dautomata.exporters.json_formats import write_json_array
+        rows = [TradeExporter._get_dump_data(t, exclude_fields=exclude_fields) for t in trades]
+        write_json_array(rows, filepath, minified=minified)
+        
+    @staticmethod
     def to_csv(
         trades: Sequence[BacktestTrade],
         filepath: str | Path,

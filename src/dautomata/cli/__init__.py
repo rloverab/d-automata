@@ -37,6 +37,7 @@ from dautomata.backtest.cli import _resolve_strategy as resolve_strategy
 from dautomata.metrics import cli as metrics_cli
 from dautomata.strategies import STRATEGY_REGISTRY
 from dautomata.exporters.ticks import TickExporter
+from dautomata.exporters.json_formats import JSON_FORMAT_CHOICES, normalize_format
 from dautomata.utils.tick_fetcher import TickRangeSpec, fetch_ticks
 
 logger = logging.getLogger(__name__)
@@ -99,10 +100,11 @@ def handle_db_command(
 
 def handle_export_command(
     symbol: str | None = None,
-    fmt: Literal["both", "jsonl", "csv"] = "both",
+    fmt: str = "both",
     output_dir: str = "exports",
 ) -> None:
-    """Exporta rounds y trades almacenados en CouchDB a JSONL y/o CSV."""
+    """Exporta rounds/trades de CouchDB. jsonl/csv/both intactos; json/json-min nuevos."""
+    fmt = normalize_format(fmt)
     manager = create_manager_from_settings(settings)
     round_store = RoundStore(db_name=settings.DB_NAME, manager=manager)
     trade_store = TradeStore(db_name=settings.DB_NAME, manager=manager)
@@ -120,15 +122,24 @@ def handle_export_command(
         t_jsonl = out_dir / f"trades{sym_suffix}_{stamp}.jsonl"
         DbRoundExporter.to_jsonl(rounds, r_jsonl)
         DbTradeExporter.to_jsonl(trades, t_jsonl)
-        logger.info("📄 JSONL exportados: %s (%d rounds) | %s (%d trades)", r_jsonl, len(rounds), t_jsonl, len(trades))
+        logger.info("📄 JSONL: %s (%d rounds) | %s (%d trades)", r_jsonl, len(rounds), t_jsonl, len(trades))
 
     if fmt in ("both", "csv"):
         r_csv = out_dir / f"rounds{sym_suffix}_{stamp}.csv"
         t_csv = out_dir / f"trades{sym_suffix}_{stamp}.csv"
         DbRoundExporter.to_csv(rounds, r_csv)
         DbTradeExporter.to_csv(trades, t_csv)
-        logger.info("📊 CSV exportados: %s (%d rounds) | %s (%d trades)", r_csv, len(rounds), t_csv, len(trades))
-        
+        logger.info("📊 CSV: %s (%d rounds) | %s (%d trades)", r_csv, len(rounds), t_csv, len(trades))
+
+    if fmt in ("json", "json-min"):
+        mini = fmt == "json-min"
+        r_json = out_dir / f"rounds{sym_suffix}_{stamp}.json"
+        t_json = out_dir / f"trades{sym_suffix}_{stamp}.json"
+        DbRoundExporter.to_json(rounds, r_json, minified=mini)
+        DbTradeExporter.to_json(trades, t_json, minified=mini)
+        logger.info("🧾 JSON%s: %s (%d rounds) | %s (%d trades)",
+                    "-min" if mini else "", r_json, len(rounds), t_json, len(trades))
+
 async def run_trading(
     symbol: str,
     mode_name: Literal["conservative", "balanced", "aggressive"],
@@ -232,7 +243,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     x = sub.add_parser("export", help="Exporta rounds/trades de CouchDB a JSONL/CSV.")
     x.add_argument("-s", "--symbol", default=None, help="Filtra por símbolo (default: todos).")
-    x.add_argument("--format", choices=["both", "jsonl", "csv"], default="both")
+    x.add_argument("--format", choices=list(JSON_FORMAT_CHOICES), default="both")
     x.add_argument("--dir", default="exports")
 
     mt = sub.add_parser("metrics", help="Métricas derivadas del historial de trades.")
@@ -278,10 +289,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="Tope de seguridad para --from-epoch + --to-epoch. Default: 200000"
     )
     f.add_argument(
-        "--format", 
-        choices=["jsonl", "csv", "both"], 
+        "--format",
+        choices=list(JSON_FORMAT_CHOICES),
         default="jsonl",
-        help="Formato de salida. 'jsonl' es más rápido y ligero para backtesting. Default: jsonl"
+        help="jsonl (default, rápido para backtest), csv, both, json, json-min/json-compact.",
     )
     f.add_argument(
         "--out-dir", 
@@ -359,15 +370,19 @@ def main() -> None:
                 
             logger.info("✅ Descargados %d ticks exitosamente", len(ticks))
             
-            if args.format in ("jsonl", "both"):
-                jsonl_path = out_dir / f"ticks_{args.symbol}.jsonl"
-                TickExporter.to_jsonl(ticks, jsonl_path)
-                logger.info("📄 Guardado: %s", jsonl_path.name)
-                
-            if args.format in ("csv", "both"):
-                csv_path = out_dir / f"ticks_{args.symbol}.csv"
-                TickExporter.to_csv(ticks, csv_path)
-                logger.info("📄 Guardado: %s", csv_path.name)
+            fmt = normalize_format(args.format)
+            if fmt in ("jsonl", "both"):
+                p = out_dir / f"ticks_{args.symbol}.jsonl"
+                TickExporter.to_jsonl(ticks, p)
+                logger.info("📄 Guardado: %s", p.name)
+            if fmt in ("csv", "both"):
+                p = out_dir / f"ticks_{args.symbol}.csv"
+                TickExporter.to_csv(ticks, p)
+                logger.info("📄 Guardado: %s", p.name)
+            if fmt in ("json", "json-min"):
+                p = out_dir / f"ticks_{args.symbol}.json"
+                TickExporter.to_json(ticks, p, minified=(fmt == "json-min"))
+                logger.info("🧾 Guardado: %s", p.name)
                 
             logger.info("📁 Directorio: %s", out_dir.resolve())
             logger.info("   Rango temporal: %s → %s", ticks[0].epoch, ticks[-1].epoch)

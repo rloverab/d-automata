@@ -34,6 +34,10 @@ from dautomata.core.trade_executor import TradeExecutor
 from dautomata.filters.base import Filter
 from dautomata.filters.factory import load_filters
 from dautomata.strategies.base import Strategy
+from dautomata.core.ensemble import (
+    EnsembleConfig, StrategyEnsemble, StrategyEntry,
+    build_ensemble, load_ensemble_config, snapshot_ticks,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +54,7 @@ class TradingEngine:
         profile: str = "live",
         risk: RiskConfig | None = None,
         filters: list[Filter] | None = None,
+        ensemble: EnsembleConfig | None = None,
     ):
         md_config = ReconnectionConfig(
             mode=mode,
@@ -109,8 +114,19 @@ class TradingEngine:
 
         # Estrategia y filtros
         self.strategy = strategy if strategy is not None else load_strategy(strategy_name, profile=profile)
-        self.filters = filters if filters is not None else load_filters(profile=profile)
+        self.filters = filters if filters is not None else load_filters(profile=profile, strategy=strategy_name)
         self.duration = self.strategy.config.default_duration
+        
+        # Multi-estrategia (opt-in). Sin sección ensemble: y sin comas => single-strategy intacto.
+        self.ensemble: StrategyEnsemble | None = None
+        ens_cfg = ensemble if ensemble is not None else load_ensemble_config(profile=profile)
+        if ens_cfg is None and "," in strategy_name:
+            ens_cfg = EnsembleConfig(strategies=[
+                StrategyEntry(name=n.strip()) for n in strategy_name.split(",") if n.strip()
+            ])
+        if ens_cfg is not None:
+            self.ensemble = build_ensemble(ens_cfg, profile=profile)
+            self._optimizer_enabled = False  # el optimizador de duración no aplica a ensemble
         
         # Capital/riesgo desde fuente única (config/engine.yaml + perfil)
         risk = risk if risk is not None else load_risk_config(profile=profile)        
@@ -714,33 +730,37 @@ class TradingEngine:
 
                 signals_attempted += 1
 
-                if self.duration == 0:
+                if self.duration == 0 and self.ensemble is None:
                     continue
 
-                signal = self.strategy.get_signal(
-                    data=list(self.ticks_buffer),
-                    duration=self.duration,
-                    inverted_signal=self._inverted_signal,
-                )
-
-                if signal is None:
-                    continue
-
-                signals_generated += 1
-
-                signal.extras["_ctx"] = {
+                ctx = {
                     "round_step": len(self.trade_results),
                     "consecutive_lost_rounds": self._consecutive_lost_rounds,
                     "in_cooldown": self._in_cooldown,
                 }
 
-                for flt in self.filters:
-                    signal = flt(signal)
+                if self.ensemble is not None:
+                    snapshot = snapshot_ticks(self.ticks_buffer)
+                    signal = self.ensemble.evaluate(snapshot, ctx=ctx, inverted_signal=self._inverted_signal)
                     if signal is None:
-                        break
-
-                if signal is None:
-                    continue
+                        continue
+                    signals_generated += 1
+                else:
+                    signal = self.strategy.get_signal(
+                        data=list(self.ticks_buffer),
+                        duration=self.duration,
+                        inverted_signal=self._inverted_signal,
+                    )
+                    if signal is None:
+                        continue
+                    signals_generated += 1
+                    signal.extras["_ctx"] = ctx
+                    for flt in self.filters:
+                        signal = flt(signal)
+                        if signal is None:
+                            break
+                    if signal is None:
+                        continue
 
                 signals_passed_filter += 1
 
@@ -1346,6 +1366,9 @@ class TradingEngine:
             if self._has_active_round_state():
                 await self._finalize_round("SESSION_STOP")
 
+        if self.ensemble is not None:
+            self.ensemble.close()
+            
         # Desconectar clientes (los contratos ya no son cancelables desde el bot).
         try:
             await self._market_data_client.disconnect()

@@ -67,6 +67,22 @@ class DbTradeExporter:
                 f.write(json.dumps(data, ensure_ascii=False, default=str) + "\n")
 
     @staticmethod
+    def to_json(
+        trades: Iterable[TradeRecord],
+        filepath: str | Path,
+        exclude_fields: Optional[Iterable[str]] = None,
+        by_alias: bool = True,
+        minified: bool = False,
+    ) -> None:
+        """JSON estándar (array). minified=True => json-min. jsonl/csv intactos."""
+        from dautomata.exporters.json_formats import write_json_array
+        rows = [
+            DbTradeExporter._get_dump_data(t, exclude_fields=exclude_fields, by_alias=by_alias)
+            for t in trades
+        ]
+        write_json_array(rows, filepath, minified=minified)
+        
+    @staticmethod
     def to_csv(
         trades: Sequence[TradeRecord],
         filepath: str | Path,

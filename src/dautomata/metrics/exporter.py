@@ -51,6 +51,17 @@ class MetricsExporter:
                 f.write(json.dumps(data, ensure_ascii=False, default=str) + "\n")
 
     @staticmethod
+    def to_json(
+        rows: Iterable[BaseModel],
+        filepath: str | Path,
+        exclude_fields: Optional[Iterable[str]] = None,
+        minified: bool = False,
+    ) -> None:
+        from dautomata.exporters.json_formats import write_json_array
+        dumped = [MetricsExporter._get_dump_data(r, exclude_fields=exclude_fields) for r in rows]
+        write_json_array(dumped, filepath, minified=minified)
+        
+    @staticmethod
     def to_csv(
         rows: Sequence[BaseModel],
         filepath: str | Path,

@@ -21,6 +21,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Sequence
 
+from dautomata.exporters.json_formats import normalize_format
 from dautomata.metrics.exporter import MetricsExporter
 from dautomata.metrics.streaks import (
     DRAW_POLICY_CHOICES,
@@ -66,9 +67,9 @@ def add_arguments(ap: argparse.ArgumentParser) -> None:
     ap.add_argument("--min-length", type=_positive_int, default=1, metavar="N",
                     help="Longitud mínima para la tabla de DETALLE (default: 1). "
                          "Los agregados siempre usan la muestra completa.")
-    ap.add_argument("--format", choices=["table", "csv", "jsonl", "both"], default="both",
-                    help="Salida: table = solo consola; csv/jsonl/both = además archivos "
-                         "(detalle + resumen + distribución). Default: both.")
+    ap.add_argument("--format", choices=["table", "csv", "jsonl", "both", "json", "json-min", "json-compact"],
+                    default="both",
+                    help="table=solo consola; csv/jsonl/both intactos; json/json-min nuevos.")
     ap.add_argument("--dir", default="exports/metrics",
                     help="Directorio de exportación (default: exports/metrics).")
     ap.add_argument("--include-cooldown", action="store_true",
@@ -278,4 +279,8 @@ def run(args: argparse.Namespace) -> None:
         if args.format in ("both", "csv"):
             MetricsExporter.to_csv(rows, base.with_suffix(".csv"))
             logger.info("📊 %s (%d filas)", base.with_suffix(".csv"), len(rows))
+        fmt = normalize_format(args.format)
+        if fmt in ("json", "json-min"):
+            MetricsExporter.to_json(rows, base.with_suffix(".json"), minified=(fmt == "json-min"))
+            logger.info("🧾 %s (%d filas)", base.with_suffix(".json"), len(rows))
     print(f"📁 Exportado en: {out_dir.resolve()}")

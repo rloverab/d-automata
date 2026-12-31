@@ -135,7 +135,7 @@ def run(args: argparse.Namespace) -> None:
 
     def factory():
         return load_strategy(key, profile=args.profile, overrides=overrides)
-    ff = lambda: load_filters(profile=args.profile)   # fábrica, NO lista compartida
+    ff = lambda: load_filters(profile=args.profile, strategy=key)
 
     ticks = (load_ticks_file(args.ticks_file) if args.ticks_file
              else asyncio.run(fetch_ticks(args.symbol, args.fetch)))
