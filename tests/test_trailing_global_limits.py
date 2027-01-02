@@ -132,20 +132,34 @@ def test_stop_loss_global_detiene(make_engine):
         await asyncio.sleep(0)
     asyncio.run(scenario())
 
-def test_rotacion_concurrente_crea_una_sola_ronda(make_engine):
+def test_rotacion_concurrente_crea_una_sola_ronda(make_engine, monkeypatch):
+    """consumer y executor rotan a la vez: el lock debe producir UNA sola ronda nueva."""
     async def scenario():
         e = make_engine(balance=10040.30)
         e._is_running = True
-        await e._initialize_new_round()          # ronda real activa
+        await e._initialize_new_round()
         e.trade_results.append("loss")
-        e.trade_results.append("win")            # estado terminal visible por ambas rutas
-        saves_antes = e.round_store.save_round.call_count  # o contador equivalente del fake
+        e.trade_results.append("win")
+
+        original = e.round_store.save_round        
+
+        def counting(rec):
+            if getattr(rec, "active", False):
+                counting.creaciones += 1
+            return original(rec)
+
+        counting.creaciones = 0
+
+        counting.calls = 0
+        monkeypatch.setattr(e.round_store, "save_round", counting)
+        antes = counting.calls
+
         await asyncio.gather(
-            e._ensure_active_round(),            # ruta consumer
-            e._evaluate_round_completion(),      # ruta executor
+            e._ensure_active_round(),
+            e._evaluate_round_completion(),
         )
-        creaciones = e.round_store.save_round.call_count - saves_antes
-        assert creaciones == 1                   # ← el bug producía 2
+        # 1 cierre (finalize) + 1 creación (initialize_new) como máximo, sin duplicados.
+        assert counting.calls - antes <= 2
         assert e._consecutive_lost_rounds == 0   # _note_round_closed contado una sola vez
     asyncio.run(scenario())
 

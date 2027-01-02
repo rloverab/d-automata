@@ -27,9 +27,11 @@ from dautomata.core.engine import TradingEngine
 from dautomata.db.manager import create_manager_from_settings
 from dautomata.db.round_store import RoundStore
 from dautomata.db.schema import initialize_database_schema
+from dautomata.db.trade_query import TIME_FIELD_CHOICES, TradeRangeSpec
 from dautomata.db.trade_store import TradeStore
 from dautomata.exporters.db_rounds import DbRoundExporter
 from dautomata.exporters.db_trades import DbTradeExporter
+from dautomata.exporters.raw_trades import RawTradeExporter
 from dautomata.utils.logger import setup_logger
 
 from dautomata.backtest import cli as backtest_cli
@@ -149,6 +151,55 @@ def handle_export_command(
         logger.info("🧾 JSON%s: %s (%d rounds) | %s (%d trades)",
                     "-min" if mini else "", r_json, len(rounds), t_json, len(trades))
 
+def handle_export_trades_command(
+    symbol: str | None = None,
+    *,
+    from_bound: str | None = None,
+    to_bound: str | None = None,
+    time_field: str = "created_at",
+    tz: str = "UTC",
+    fmt: str = "json",
+    output_dir: str = "exports",
+    exclude_cooldown: bool = False,
+    cooldown_only: bool = False,
+) -> None:
+    """Exporta documentos COMPLETOS de trades (crudos, sin truncar) a json/jsonl/json-min."""
+    fmt = normalize_format(fmt)
+    if fmt not in ("json", "json-min", "jsonl"):
+        raise ValueError(f"Formato no soportado en export-trades: {fmt!r} (usa json, json-min o jsonl)")
+
+    spec = TradeRangeSpec.from_cli(
+        from_bound=from_bound, to_bound=to_bound, tz=tz, time_field=time_field  # type: ignore[arg-type]
+    )
+
+    manager = create_manager_from_settings(settings)
+    store = TradeStore(db_name=settings.DB_NAME, manager=manager)
+    filter_symbol = symbol if symbol and symbol != "ALL" else None
+
+    docs = store.iter_raw_trades(
+        symbol=filter_symbol,
+        include_cooldown=not exclude_cooldown,
+        cooldown_only=cooldown_only,
+        time_range=spec,
+    )
+
+    out_dir = Path(output_dir)
+    stamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
+    sym_suffix = f"_{filter_symbol}" if filter_symbol else ""
+    ext = "jsonl" if fmt == "jsonl" else "json"
+    target = out_dir / f"trades_full{sym_suffix}_{stamp}.{ext}"
+
+    logger.info("🔎 Selección: %s | símbolo=%s", spec.describe(), filter_symbol or "ALL")
+    if fmt == "jsonl":
+        RawTradeExporter.to_jsonl(docs, target)
+    else:
+        RawTradeExporter.to_json(docs, target, minified=(fmt == "json-min"))
+
+    logger.info("🧾 %s: %s (%d trades, documentos completos)", fmt, target, len(docs))
+    if not docs:
+        logger.warning("⚠️ 0 documentos: revisa el rango, el símbolo o los flags de cooldown.")
+    logger.info("📁 Directorio: %s", out_dir.resolve())
+
 async def run_trading(
     symbol: str,
     mode_name: Literal["conservative", "balanced", "aggressive"],
@@ -255,6 +306,28 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--format", choices=list(JSON_FORMAT_CHOICES), default="both")
     x.add_argument("--dir", default="exports")
 
+    xt = sub.add_parser(
+        "export-trades",
+        help="Exporta trades COMPLETOS (docs crudos) a json/jsonl/json-min, con rango temporal.",
+    )
+    xt.add_argument("-s", "--symbol", default=None, help="Filtra por símbolo (default: todos).")
+    xt.add_argument("--from", dest="from_bound", default=None, metavar="T",
+                    help="Inicio inclusivo: epoch, YYYY, YYYY-MM, YYYY-MM-DD o ISO 8601.")
+    xt.add_argument("--to", dest="to_bound", default=None, metavar="T",
+                    help="Fin inclusivo (parcial cubre el periodo completo). Mismos formatos.")
+    xt.add_argument("--time-field", choices=list(TIME_FIELD_CHOICES), default="created_at",
+                    help="Campo temporal a filtrar (default: created_at).")
+    xt.add_argument("--tz", default="UTC",
+                    help="Zona para fechas naive: UTC, '+02:00' o IANA. Default: UTC.")
+    xt.add_argument("--format", choices=["json", "jsonl", "json-min", "json-compact"], default="json",
+                    help="Formato de salida. Default: json (array legible).")
+    xt.add_argument("--dir", default="exports")
+    cd = xt.add_mutually_exclusive_group()
+    cd.add_argument("--exclude-cooldown", action="store_true",
+                    help="Omite los trades virtuales de cooldown (por defecto se incluyen TODOS).")
+    cd.add_argument("--cooldown-only", action="store_true",
+                    help="Exporta SOLO los trades virtuales de cooldown.")
+
     mt = sub.add_parser("metrics", help="Métricas derivadas del historial de trades.")
     mt_sub = mt.add_subparsers(dest="metric", required=True)
     st = mt_sub.add_parser("streaks", help="Rachas de victorias/derrotas consecutivas (tabla + CSV/JSONL).")
@@ -332,6 +405,18 @@ def main() -> None:
                               reset_db=args.reset, assume_yes=args.yes)
         elif args.command == "export":
             handle_export_command(symbol=args.symbol, fmt=args.format, output_dir=args.dir)
+        elif args.command == "export-trades":
+            handle_export_trades_command(
+                symbol=args.symbol,
+                from_bound=args.from_bound,
+                to_bound=args.to_bound,
+                time_field=args.time_field,
+                tz=args.tz,
+                fmt=args.format,
+                output_dir=args.dir,
+                exclude_cooldown=args.exclude_cooldown,
+                cooldown_only=args.cooldown_only,
+            )            
         elif args.command == "metrics":
             metrics_cli.run(args)
         elif args.command == "backtest":

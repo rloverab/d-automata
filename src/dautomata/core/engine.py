@@ -163,6 +163,8 @@ class TradingEngine:
             else load_filters(profile=profile, strategy=primary_name)
         )
         self.duration = self.strategy.config.default_duration
+        self._strategy_name = primary_name          # nombre canónico del representante
+        self._last_known_balance: float = 0.0       # cacheado en _check_global_limits
 
         # ------------------------------------------------------------------ #
         # 3) Colaboradores de riesgo y ronda
@@ -306,11 +308,28 @@ class TradingEngine:
         return float((await self._trading_client.get_balance()).balance)
 
     def _round_metadata(self) -> dict:
-        return dict(symbol=self.symbol, strategy=type(self.strategy).__name__,
-                    duration_ticks=int(self.duration), inverted_signal=bool(self._inverted_signal),
-                    max_trades=int(self.max_trades), target_wins=int(self.target_wins),
+        return dict(symbol=self.symbol, 
+                    strategy=("ensemble:" + "+".join(e.name for e, _s, _c in self.ensemble._members) 
+                               if self.ensemble is not None else self._strategy_name),
+                    duration_ticks=int(self.duration), 
+                    inverted_signal=bool(self._inverted_signal),
+                    max_trades=int(self.max_trades), 
+                    target_wins=int(self.target_wins),
                     payout_pct=float(self.payout_pct))
 
+    def _resolve_strategy_name(self, signal: Signal) -> tuple[str, str]:
+        """(nombre_canónico, nombre_clase) del ganador real, no del representante."""
+        ens = (signal.extras or {}).get("ensemble") or {}
+        winner = ens.get("winner_strategy")
+        if not winner:
+            return self._strategy_name, type(self.strategy).__name__
+        # Resolver la clase real del miembro ganador sin re-cargar configuración.
+        if self.ensemble is not None:
+            for entry, strat, _chain in self.ensemble._members:
+                if entry.name == winner:
+                    return winner, type(strat).__name__
+        return str(winner), type(self.strategy).__name__
+    
     # --- wrappers de delegación ---
     async def _prepare_startup_round(self): return await self.round_manager.prepare_startup()
 
@@ -648,7 +667,8 @@ class TradingEngine:
         async with self._limits_lock:
             if self._stopped:
                 return True
-
+            
+            self._last_known_balance = float(balance)
             decision = self._limits_guard.evaluate(balance, context=context)
             if not decision.should_stop:
                 return False
@@ -757,6 +777,8 @@ class TradingEngine:
                     "round_step": len(self.trade_results),
                     "consecutive_lost_rounds": self._consecutive_lost_rounds,
                     "in_cooldown": self._in_cooldown,
+                    "session_pnl": (self._last_known_balance - self.session_start_balance 
+                                    if self._last_known_balance else 0.0),
                 }
 
                 if self.ensemble is not None:
@@ -911,11 +933,14 @@ class TradingEngine:
                     round_id = self._current_round.id
                 else:
                     round_id = self._memory_round_id
+                
+                _name, _cls = self._resolve_strategy_name(signal)
                 trade_record = TradeRecord(
                     round_id=round_id,
                     contract_id=None,
                     symbol=self.symbol,
-                    strategy=type(self.strategy).__name__,
+                    strategy=_name,
+                    strategy_class=_cls,
                     direction=signal.direction,
                     duration=signal.duration,
                     duration_unit=signal.duration_unit,
@@ -1083,11 +1108,13 @@ class TradingEngine:
                     contract, "exit_tick_time", None
                 )
 
+                _name, _cls = self._resolve_strategy_name(signal)
                 trade_record = TradeRecord(
                     round_id=round_id,
                     contract_id=contract_id,
                     symbol=self.symbol,
-                    strategy=type(self.strategy).__name__,
+                    strategy=_name,
+                    strategy_class=_cls,
                     direction=signal.direction,
                     duration=signal.duration,
                     duration_unit=signal.duration_unit,

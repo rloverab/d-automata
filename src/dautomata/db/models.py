@@ -53,6 +53,7 @@ class TradeRecord(BaseDocument):
     entry_epoch: int | float | None = None
     exit_epoch: int | float | None = None
 
+    strategy_class: str | None = None      # nombre de clase real del ganador
     is_cooldown: bool = False
     entry_price: float | None = None
     exit_price: float | None = None

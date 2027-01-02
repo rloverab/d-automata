@@ -131,6 +131,15 @@ strategy_filters:
   volatility_squeeze:
     mode: replace
     chain:
+      # - name: session_equity_guard
+      #   params: {max_session_loss: 20.0, take_session_profit: 15.0, entry_only: true}
+      # # 1) Integridad de datos: invalida ventanas cosidas tras reconexión.
+      # - name: session_guard
+      #   params: {max_gap_seconds: 5, min_ticks: 60}
+      # # 2) Pausa APERTURA de rondas tras N rondas perdidas seguidas.
+      # #    entry_only implícito: nunca interrumpe una recuperación en curso.
+      # - name: round_circuit_breaker
+      #   params: {trigger_losses: 2}
       - name: trend_regime # VolatilitySqueezeStrategy
         params:
           window: 20 #20
@@ -144,10 +153,13 @@ strategy_filters:
             # DOWN:  { CALL: REJECT, PUT: PASS }
             # UP:    { CALL: REJECT,   PUT: PASS }
             # DOWN:  { CALL: PASS, PUT: REJECT }
-            UP:    { CALL: REJECT,   PUT: INVERT }
-            DOWN:  { CALL: REJECT, PUT: INVERT }
+            
+            # UP:    { CALL: REJECT,   PUT: INVERT }
+            # DOWN:  { CALL: REJECT, PUT: INVERT }
             RANGE: { CALL: PASS,   PUT: INVERT }   # ← clave: no bloquear el lateral
+            
             # RANGE: { CALL: REJECT,   PUT: REJECT }   # ← clave: no bloquear el lateral
+            # RANGE: { CALL: PASS,   PUT: PASS }   # ← clave: no bloquear el lateral
 
 ensemble:
   mode: sequential

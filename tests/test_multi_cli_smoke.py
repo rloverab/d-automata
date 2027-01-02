@@ -25,12 +25,16 @@ def test_cli_duplicadas_fail_fast():
 
 
 def test_perfil_4_ensemble_y_filtros():
+    """Valida estructura y resolución, no los nombres concretos (que son knobs de tuning)."""
     cfg = load_ensemble_config(profile=PROFILE)
-    assert cfg is not None and [s.name for s in cfg.strategies] == ["z_score_reversion", "momentum_pullback_five"]
-    assert cfg.tie_policy == "priority" and cfg.duration_policy == "median"
-    assert [f.__class__.__name__ for f in load_filters(profile=PROFILE, strategy="shannon_entropy")] == ["SaturatedProbGate"]
-    assert [f.__class__.__name__ for f in load_filters(profile=PROFILE, strategy="z_score_reversion")] == ["MomentumConfirmationGate"]
-    assert load_filters(profile=PROFILE, strategy="tick_imbalance") == []
+    assert cfg is not None and len(cfg.strategies) >= 1
+    assert cfg.tie_policy in ("veto", "priority", "confidence", "last_known")
+    assert cfg.duration_policy in ("winner", "min", "max", "median", "mode", "reject_spread")
+    for entry in cfg.strategies:
+        assert isinstance(load_filters(profile=PROFILE, strategy=entry.name), list)
+    # Cadena propia estable en el perfil (no depende del ensemble elegido).
+    names = [type(f).__name__ for f in load_filters(profile=PROFILE, strategy="shannon_entropy")]
+    assert "SaturatedProbGate" in names
 
 
 def test_ensemble_determinismo_secuencial():

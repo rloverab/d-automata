@@ -48,10 +48,10 @@ def test_cero_trades_no_revienta_y_reporta_na():
 
 
 def test_solo_ganancias_pf_none_no_revienta():
-    """Una corrida sin pérdidas también da PF=None: el bug no era exclusivo de 0 trades."""
-    ticks = make_ticks(200)
-    ticks[64] = Tick(symbol="1HZ100V", epoch=E0 + 64, quote=101.0)  # exit > entry -> win
+    """Serie estrictamente creciente => todo CALL gana (exit > entry). PF=None, sin pérdidas."""
+    ticks = [Tick(symbol="1HZ100V", epoch=E0 + i, quote=100.0 + i * 0.01) for i in range(200)]
     report = BacktestEngine(cfg(), AlwaysCall(), ticks=ticks).run()
+    assert report.performance.total_trades > 0
     assert report.performance.losses == 0
     assert report.performance.profit_factor is None
     out = format_single_report(report)

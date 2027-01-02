@@ -78,6 +78,9 @@ def _build_trend_regime(params: dict) -> Filter:
     from dautomata.filters.trend_regime_filter import TrendRegimeFilter
     return TrendRegimeFilter(**params)
 
+def _build_session_equity(params: dict) -> Filter:
+    from dautomata.filters.session_equity_guard import SessionEquityGuard
+    return SessionEquityGuard(**params)
 
 REGISTRY: dict[str, Callable[[dict], Filter]] = {
     "volatility": _build_volatility,
@@ -92,6 +95,7 @@ REGISTRY: dict[str, Callable[[dict], Filter]] = {
     "saturated_prob_gate": _build_saturated_prob,
     "momentum_confirmation_gate": _build_momentum_confirmation,
     "trend_regime": _build_trend_regime,
+    "session_equity_guard": _build_session_equity,
 }
 
 
