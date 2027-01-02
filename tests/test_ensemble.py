@@ -1,4 +1,5 @@
 from collections import deque
+from types import SimpleNamespace   # ← añadir
 
 import pytest
 from derivpy import Tick
@@ -20,6 +21,9 @@ class Fixed(Strategy):
     def __init__(self, direction, duration, prob=None, mutate=False):
         self.direction, self.duration, self.prob, self.mutate = direction, duration, prob, mutate
         self.seen_anchor = None
+        # Contrato real de Strategy: el ensemble lee config.default_duration
+        # cuando StrategyEntry.duration es None (como en estos tests).
+        self.config = SimpleNamespace(default_duration=duration)
 
     def get_signal(self, data, duration=10, duration_unit="t", inverted_signal=False, **kw):
         self.seen_anchor = data[-1].epoch if data else None

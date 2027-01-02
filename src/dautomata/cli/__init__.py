@@ -49,6 +49,15 @@ MODE_MAPPING = {
     "aggressive": ReconnectionMode.INFINITE_RETRY,
 }
 
+def _strategy_list(value: str) -> str:
+    """Acepta 'a' o 'a,b,c'; valida cada nombre/alias y devuelve cadena canónica unida por comas."""
+    names = [n.strip() for n in value.split(",") if n.strip()]
+    if not names:
+        raise argparse.ArgumentTypeError("--strategy vacío")
+    resolved = [resolve_strategy(n) for n in names]
+    if len(resolved) != len(set(resolved)):
+        raise argparse.ArgumentTypeError(f"estrategias duplicadas: {value}")
+    return ",".join(resolved)
 
 def _confirm_action(prompt_text: str, assume_yes: bool = False) -> bool:
     if assume_yes:
@@ -225,7 +234,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     t = sub.add_parser("trade", help="Trading en vivo/paper con el broker.")
     t.add_argument("-s", "--symbol", default="1HZ10V", help="Símbolo del subyacente (ej: 1HZ10V, R_100)")
-    t.add_argument("--strategy", type=resolve_strategy, default="shannon_entropy", help="Estrategia a operar. Usa 'dauto backtest --list' para ver opciones y atajos.")
+    t.add_argument("--strategy", type=_strategy_list, default="shannon_entropy", help="Estrategia o lista separada por comas (ensemble ad-hoc). Ej: z_score_reversion,momentum_pullback_five")
     t.add_argument("--profile", default="live", help="Perfil en config/profiles/ (default: live).")
     t.add_argument("--reconnection-mode", choices=list(MODE_MAPPING), default="balanced")
     t.add_argument("--account", choices=["real", "demo"], default="demo")

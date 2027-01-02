@@ -164,6 +164,11 @@ class StrategyEnsemble:
             self._pool.shutdown(wait=True)
             self._pool = None
 
+    @property
+    def primary_strategy(self) -> Strategy:
+        """Estrategia representante (primera de la config) para metadatos/duración."""
+        return self._members[0][1]
+
     def _eval_one(self, entry: StrategyEntry, strat: Strategy, chain: list[Filter],
                   snapshot: tuple[Tick, ...], ctx: dict[str, Any], inverted: bool) -> tuple[str, Optional[Signal]]:
         data = [t.model_copy(deep=True) for t in snapshot] if self.cfg.deep_copy_ticks else list(snapshot)

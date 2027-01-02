@@ -62,8 +62,8 @@ class TradingEngine:
             force_history_reload_after=3,
             zombie_timeout=180.0,
             health_check_interval=30.0,
-            session_max_age=3300.0,   # ← nuevo: rotar a los 55 min
-            rotation_jitter=60.0,     # ← nuevo: desincroniza MD y Trading
+            session_max_age=3300.0,
+            rotation_jitter=60.0,
         )
 
         trading_config = ReconnectionConfig(
@@ -72,8 +72,8 @@ class TradingEngine:
             force_history_reload_after=3,
             zombie_timeout=300.0,
             health_check_interval=30.0,
-            session_max_age=3300.0,   # ← nuevo
-            rotation_jitter=60.0,     # ← nuevo
+            session_max_age=3300.0,
+            rotation_jitter=60.0,
         )
 
         self._is_running = False
@@ -90,7 +90,7 @@ class TradingEngine:
         )
         self.symbol = symbol
 
-        # Persistencia en CouchDB: priorizamos trades; persist_rounds=False inicia rondas limpias en memoria
+        # Persistencia en CouchDB
         self._db_manager = create_manager_from_settings(settings)
         self.persist_rounds = persist_rounds
         self.round_store = RoundStore(db_name=settings.DB_NAME, manager=self._db_manager)
@@ -112,32 +112,18 @@ class TradingEngine:
         self.ticks_buffer = deque(maxlen=3600)
         self.tick_queue = asyncio.Queue(maxsize=100)
 
-        # Estrategia y filtros
-        self.strategy = strategy if strategy is not None else load_strategy(strategy_name, profile=profile)
-        self.filters = filters if filters is not None else load_filters(profile=profile, strategy=strategy_name)
-        self.duration = self.strategy.config.default_duration
-        
-        # Multi-estrategia (opt-in). Sin sección ensemble: y sin comas => single-strategy intacto.
-        self.ensemble: StrategyEnsemble | None = None
-        ens_cfg = ensemble if ensemble is not None else load_ensemble_config(profile=profile)
-        if ens_cfg is None and "," in strategy_name:
-            ens_cfg = EnsembleConfig(strategies=[
-                StrategyEntry(name=n.strip()) for n in strategy_name.split(",") if n.strip()
-            ])
-        if ens_cfg is not None:
-            self.ensemble = build_ensemble(ens_cfg, profile=profile)
-            self._optimizer_enabled = False  # el optimizador de duración no aplica a ensemble
-        
-        # Capital/riesgo desde fuente única (config/engine.yaml + perfil)
-        risk = risk if risk is not None else load_risk_config(profile=profile)        
+        # ------------------------------------------------------------------ #
+        # 1) CAPITAL/RIESGO PRIMERO: todos los colaboradores dependen de esto.
+        # ------------------------------------------------------------------ #
+        risk = risk if risk is not None else load_risk_config(profile=profile)
 
-        # Gestión de capital (fuente única: RiskConfig)
         self.payout_pct = risk.payout_pct
         self.max_trades = risk.max_trades
         self.target_wins = risk.target_wins
         self.min_bet = risk.min_bet
         self.initial_capital = risk.initial_capital
         self.round_allocation = risk.round_allocation
+
         self._limits_guard = GlobalLimitsGuard(
             take_profit=risk.take_profit,
             stop_loss=risk.stop_loss,
@@ -152,6 +138,35 @@ class TradingEngine:
         self.use_trailing_stop = risk.use_trailing_stop
         self.trailing_stop_pct = risk.trailing_stop_pct
 
+        # ------------------------------------------------------------------ #
+        # 2) Estrategia / filtros / ensemble (opt-in; single-strategy intacto)
+        # ------------------------------------------------------------------ #
+        self.ensemble: StrategyEnsemble | None = None
+        ens_cfg = ensemble if ensemble is not None else load_ensemble_config(profile=profile)
+        if ens_cfg is None and "," in strategy_name:
+            ens_cfg = EnsembleConfig(strategies=[
+                StrategyEntry(name=n.strip()) for n in strategy_name.split(",") if n.strip()
+            ])
+
+        if ens_cfg is not None:
+            self.ensemble = build_ensemble(ens_cfg, profile=profile)
+            primary_name = ens_cfg.strategies[0].name
+        else:
+            primary_name = strategy_name
+
+        # Representante para metadatos/duración (primera estrategia del ensemble).
+        self.strategy = (
+            strategy if strategy is not None else load_strategy(primary_name, profile=profile)
+        )
+        self.filters = (
+            filters if filters is not None
+            else load_filters(profile=profile, strategy=primary_name)
+        )
+        self.duration = self.strategy.config.default_duration
+
+        # ------------------------------------------------------------------ #
+        # 3) Colaboradores de riesgo y ronda
+        # ------------------------------------------------------------------ #
         self.recovery_calculator = RecoveryMatrixCalculator(
             payout_pct=self.payout_pct,
             max_trades=self.max_trades,
@@ -190,9 +205,11 @@ class TradingEngine:
         self._cooldown_signals_omitted = 0
         self._cooldown_until_epoch: Optional[float] = None
         self._seconds_per_tick = 0.0
-        self._consecutive_lost_rounds = 0   # contador POR RONDA (distinto de _consecutive_losses, que es por trade)
+        self._consecutive_lost_rounds = 0   # contador POR RONDA (distinto de _consecutive_losses)
 
-        # Optimizador de duración y polaridad de señal
+        # ------------------------------------------------------------------ #
+        # 4) Optimizador de duración (no aplica a ensemble)
+        # ------------------------------------------------------------------ #
         self._optimizer_enabled = False
         self._optimizer_invert_enabled = False
         self._optimizer_interval_seconds = 60
@@ -202,28 +219,32 @@ class TradingEngine:
         self.duration_optimizer = DurationOptimizer(
             strategy=self.strategy,
             filters=self.filters,
-            duration_range=range(3, 8),       # Reducido: 1-2 ticks es puro ruido/spread en V10/V100
-            min_win_rate=0.58,                # Breakeven realista con payout del 90% + spread
+            duration_range=range(3, 8),
+            min_win_rate=0.58,
             max_trades_per_round=self.max_trades,
             payout_pct=self.payout_pct,
-            min_sample_size=15,               # Mínimo estadístico viable
-            hysteresis_margin=0.05,           # Exige un 15% de mejora real para cambiar
-            evaluate_inversion=True, # OG: False,         # Mantener False para evitar duplicar carga computacional
-            max_buffer_size=1200,             # ~20 minutos de datos, suficiente para detectar régimen
-            spread_ticks=0.0,                 # Simula el costo de entrada/salida de Deriv
+            min_sample_size=15,
+            hysteresis_margin=0.05,
+            evaluate_inversion=True,
+            max_buffer_size=1200,
+            spread_ticks=0.0,
             weights=OptimizerWeights(
-                win_rate=0.45, 
-                profit_factor=0.30, 
-                consecutive_losses=0.15, 
-                sample_size=0.08, 
-                filter_efficiency=0.0
-            )
+                win_rate=0.45,
+                profit_factor=0.30,
+                consecutive_losses=0.15,
+                sample_size=0.08,
+                filter_efficiency=0.0,
+            ),
         )
+        if self.ensemble is not None:
+            self._optimizer_enabled = False  # la duración la gobierna duration_policy del ensemble
 
+        # ------------------------------------------------------------------ #
+        # 5) Polaridad e inversión por racha
+        # ------------------------------------------------------------------ #
         self._invert_signal = risk.invert_signal
         self._inverted_signal = risk.inverted_signal
 
-        # Inversión opcional tras racha de N pérdidas consecutivas
         self._use_streak_inversion = risk.use_streak_inversion
         self._streak_inversion_threshold = risk.streak_inversion_threshold
         self._streak_inversion_reset_on_flip = risk.streak_inversion_reset_on_flip
@@ -234,7 +255,6 @@ class TradingEngine:
         )
 
         self.trade_executor = TradeExecutor(host=self)
-
     @property
     def take_profit(self) -> Optional[float]:
         """Límite vigente (delegado al guard; compatibilidad con tests/consumidores)."""
@@ -1368,7 +1388,7 @@ class TradingEngine:
 
         if self.ensemble is not None:
             self.ensemble.close()
-            
+
         # Desconectar clientes (los contratos ya no son cancelables desde el bot).
         try:
             await self._market_data_client.disconnect()

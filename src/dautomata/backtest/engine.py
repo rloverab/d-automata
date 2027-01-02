@@ -34,6 +34,7 @@ from typing import Any, Dict, List, Optional
 from derivpy import Tick
 from dautomata.core.models import Signal
 from dautomata.core.settlement import settle_tick_contract, classify_tick_outcome
+from dautomata.core.ensemble import StrategyEnsemble
 from dautomata.filters.base import Filter
 from dautomata.inverter.loss_streak_inverter import LossStreakInverter
 from dautomata.risk.recovery_matrix_calculator import RecoveryMatrixCalculator
@@ -92,10 +93,11 @@ class BacktestEngine:
     """Motor de un solo uso: una instancia = una corrida reproducible."""
 
     def __init__(self, config: BacktestConfig, strategy: Strategy,
-                 filters: Optional[List[Filter]] = None, ticks: Optional[List[Tick]] = None) -> None:
+                 filters: Optional[List[Filter]] = None, ticks: Optional[List[Tick]] = None, ensemble: StrategyEnsemble | None = None) -> None:
         self.cfg = config
         self.strategy = strategy
         self.filters: List[Filter] = list(filters or [])
+        self.ensemble = ensemble
         self._input_ticks: List[Tick] = list(ticks or [])
         self._has_run = False
 
@@ -176,34 +178,70 @@ class BacktestEngine:
                 self._f.skipped_concurrency += 1
                 continue
 
-            self._f.signals_attempted += 1
-            signal = self.strategy.get_signal(
-                data=list(window), 
-                duration=self.cfg.duration, 
-                inverted_signal=self._inverted_signal,
-            )
-            if signal is None:
-                continue
-            self._f.signals_generated += 1
-            if signal.duration_unit != "t":
-                self._f.skipped_duration_unit += 1
-                continue
+            # self._f.signals_attempted += 1
+            # signal = self.strategy.get_signal(
+            #     data=list(window), 
+            #     duration=self.cfg.duration, 
+            #     inverted_signal=self._inverted_signal,
+            # )
+            # if signal is None:
+            #     continue
+            # self._f.signals_generated += 1
+            # if signal.duration_unit != "t":
+            #     self._f.skipped_duration_unit += 1
+            #     continue
             
-            signal.extras["_ctx"] = {
+            # signal.extras["_ctx"] = {
+            #     "round_step": len(self.trade_results),
+            #     "consecutive_lost_rounds": self._consecutive_lost_rounds,
+            #     "in_cooldown": self._in_cooldown,
+            # }
+
+            # filtered: Optional[Signal] = signal
+            # for flt in self.filters:
+            #     filtered = flt(filtered)
+            #     if filtered is None:
+            #         break
+            # if filtered is None:
+            #     continue
+            # self._f.signals_passed_filter += 1
+
+            self._f.signals_attempted += 1
+            ctx = {
                 "round_step": len(self.trade_results),
                 "consecutive_lost_rounds": self._consecutive_lost_rounds,
                 "in_cooldown": self._in_cooldown,
             }
-
-            filtered: Optional[Signal] = signal
-            for flt in self.filters:
-                filtered = flt(filtered)
+            if self.ensemble is not None:
+                # Paridad con live: snapshot inmutable, ancla T = último tick del snapshot.
+                signal = self.ensemble.evaluate(tuple(window), ctx=ctx, inverted_signal=self._inverted_signal)
+                if signal is None:
+                    continue
+                self._f.signals_generated += 1
+                if signal.duration_unit != "t":
+                    self._f.skipped_duration_unit += 1
+                    continue
+                filtered: Optional[Signal] = signal   # las cadenas por-estrategia ya se aplicaron dentro del ensemble
+            else:
+                signal = self.strategy.get_signal(
+                    data=list(window), duration=self.cfg.duration, inverted_signal=self._inverted_signal,
+                )
+                if signal is None:
+                    continue
+                self._f.signals_generated += 1
+                if signal.duration_unit != "t":
+                    self._f.skipped_duration_unit += 1
+                    continue
+                signal.extras["_ctx"] = ctx
+                filtered = signal
+                for flt in self.filters:
+                    filtered = flt(filtered)
+                    if filtered is None:
+                        break
                 if filtered is None:
-                    break
-            if filtered is None:
-                continue
+                    continue
             self._f.signals_passed_filter += 1
-
+            
             if self._in_cooldown:
                 self._f.signals_omitted_cooldown += 1
                 entry_idx = i + self.cfg.entry_delay_ticks

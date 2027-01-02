@@ -49,6 +49,14 @@ def _resolve_strategy(value: str) -> str:
         )
     return canonical
 
+def _resolve_strategy_list(value: str) -> str:
+    names = [n.strip() for n in value.split(",") if n.strip()]
+    if not names:
+        raise argparse.ArgumentTypeError("--strategy vacío")
+    resolved = [_resolve_strategy(n) for n in names]
+    if len(resolved) != len(set(resolved)):
+        raise argparse.ArgumentTypeError(f"estrategias duplicadas: {value}")
+    return ",".join(resolved)
 
 def _parse_durations(s: str) -> list[int]:
     if "-" in s:
@@ -82,12 +90,7 @@ def add_arguments(ap: argparse.ArgumentParser) -> None:
     src.add_argument("--ticks-file", help="Ruta al archivo JSONL/CSV exportado por TickExporter")
     src.add_argument("--fetch", type=int, help="Descargar N ticks directamente de la API de Deriv")
     
-    ap.add_argument(
-        "--strategy", 
-        type=_resolve_strategy, 
-        default="shannon_entropy",
-        help="Estrategia a evaluar. Usa --list para ver todas las opciones."
-    )
+    ap.add_argument("--strategy", type=_resolve_strategy_list, default="shannon_entropy", help="Estrategia o lista por comas (ensemble). Ej: z_score_reversion,momentum_pullback_five")
     ap.add_argument("--profile", default="backtest", help="Perfil de entorno en config/profiles/ (default: backtest)")
     ap.add_argument("--param", action="append", default=[], metavar="CLAVE=VALOR", help="Override puntual repetible (ej: --param window=40)")
     ap.add_argument("--durations", default="5", help="Duración del contrato en ticks. Ej: 5 | 1-10 | 3,5,7")
@@ -157,6 +160,21 @@ def run(args: argparse.Namespace) -> None:
     )
     durations = _parse_durations(args.durations)
     out_dir = Path(args.out_dir or f"exports/{args.symbol}_{datetime.now():%Y%m%d_%H%M%S}")
+
+    names = [n.strip() for n in args.strategy.split(",") if n.strip()]
+    if len(names) > 1:
+        from dautomata.core.ensemble import EnsembleConfig, StrategyEntry, build_ensemble
+        if len(durations) != 1:
+            raise SystemExit("Ensemble: usa una sola duración (--durations N); la política de duración del ensemble gobierna.")
+        ens_cfg = EnsembleConfig(strategies=[StrategyEntry(name=n) for n in names])
+        ensemble = build_ensemble(ens_cfg, profile=args.profile)
+        engine = BacktestEngine(cfg.model_copy(update={"duration": durations[0]}),
+                                ensemble.primary_strategy, filters=[], ticks=ticks, ensemble=ensemble)
+        report = engine.run()
+        export_run(report, out_dir, f"ensemble_dur{durations[0]}")
+        print(format_single_report(report))
+        print(f"📁 Exportado en: {out_dir}")
+        return
 
     if len(durations) == 1:
         engine = BacktestEngine(cfg.model_copy(update={"duration": durations[0]}), factory(), filters=ff(), ticks=ticks)
