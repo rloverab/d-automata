@@ -61,6 +61,23 @@ def _strategy_list(value: str) -> str:
         raise argparse.ArgumentTypeError(f"estrategias duplicadas: {value}")
     return ",".join(resolved)
 
+class _StrategyListAction(argparse.Action):
+    """Igual que 'store', pero marca que --strategy fue provisto explícitamente.
+
+    No altera el default ('shannon_entropy'); solo registra la intención del usuario
+    para poder omitir el ensemble del perfil YAML de forma explícita y auditada.
+    """
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: object,
+        option_string: str | None = None,
+    ) -> None:
+        setattr(namespace, self.dest, values)
+        setattr(namespace, "strategy_explicit", True)
+
 def _confirm_action(prompt_text: str, assume_yes: bool = False) -> bool:
     if assume_yes:
         return True
@@ -206,6 +223,7 @@ async def run_trading(
     account_mode: Literal["real", "demo"] = "demo",
     strategy_name: str = "shannon_entropy",
     profile: str = "live",
+    strategy_explicit: bool = False,
 ) -> None:
     """Función encargada de inicializar y arrancar el motor de trading."""
     logger.info("Preparando entorno de trading para el activo: %s", symbol)
@@ -239,13 +257,19 @@ async def run_trading(
 
     reconnection_mode = MODE_MAPPING[mode_name]
 
+    if strategy_explicit:
+        logger.info(
+            "🎯 --strategy explícito (%s): se omite el ensemble del perfil '%s'.",
+            strategy_name, profile,
+        )
     engine = TradingEngine(
         account_id=account.account_id,
         symbol=symbol,
         mode=reconnection_mode,
         strategy_name=strategy_name,
         profile=profile,
-        persist_rounds=True
+        persist_rounds=True,
+        ignore_profile_ensemble=strategy_explicit,
     )
 
     shutdown_event = asyncio.Event()
@@ -285,7 +309,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     t = sub.add_parser("trade", help="Trading en vivo/paper con el broker.")
     t.add_argument("-s", "--symbol", default="1HZ10V", help="Símbolo del subyacente (ej: 1HZ10V, R_100)")
-    t.add_argument("--strategy", type=_strategy_list, default="shannon_entropy", help="Estrategia o lista separada por comas (ensemble ad-hoc). Ej: z_score_reversion,momentum_pullback_five")
+    t.add_argument("--strategy", type=_strategy_list, action=_StrategyListAction,
+                   default="shannon_entropy",
+                   help="Estrategia o lista separada por comas (ensemble ad-hoc). "
+                        "Si se pasa explícitamente, PRECEDE al ensemble del perfil. "
+                        "Ej: z_score_reversion,momentum_pullback_five")
+    t.set_defaults(strategy_explicit=False)
     t.add_argument("--profile", default="live", help="Perfil en config/profiles/ (default: live).")
     t.add_argument("--reconnection-mode", choices=list(MODE_MAPPING), default="balanced")
     t.add_argument("--account", choices=["real", "demo"], default="demo")
@@ -436,7 +465,8 @@ def main() -> None:
                     sys.exit(0)
             asyncio.run(run_trading(symbol=args.symbol, mode_name=args.reconnection_mode,
                                     account_mode=args.account, strategy_name=args.strategy,
-                                    profile=args.profile))
+                                    profile=args.profile,
+                                    strategy_explicit=getattr(args, "strategy_explicit", False)))
         elif args.command == "fetch":
             run_tag = datetime.now().strftime("%Y%m%d_%H%M%S")
             out_dir = Path(args.out_dir or f"exports/{args.symbol}_{run_tag}")

@@ -40,7 +40,7 @@ strategies:
     compression_ratio: 0.4 # 0.6
     squeeze_ticks: 3
     breakout_multiplier: 3.0
-    default_duration: 3
+    default_duration: 3 # En backtesting opera a 5. Revisar.
   tick_imbalance: # 48.37%
     window: 6
     imbalance_threshold: 0.6
@@ -68,37 +68,37 @@ strategies:
     reestimate_every_ticks: 200
     default_duration: 1
 
-# filters:
-#   - name: saturated_prob_gate
-#     params: {max_prob: 0.95, entry_only: true}
-#   - name: momentum_confirmation_gate # ZScoreReversionStrategy
-#     params: {min_run: 3, directions: [CALL, PUT], entry_only: true}
-#   - name: trend_regime # VolatilitySqueezeStrategy
-#     params:
-#       window: 20 #20
-#       min_efficiency: 0.30 # 0.30
-#       min_net_move_ratio: 2.0
-#       require_slope_agreement: true
-#       entry_only: true
-#       on_insufficient_data: REJECT
-#       policy:
-#         UP:    { CALL: PASS,   PUT: REJECT }
-#         DOWN:  { CALL: REJECT, PUT: PASS }
-#         # UP:    { CALL: REJECT,   PUT: PASS }
-#         # DOWN:  { CALL: PASS, PUT: REJECT }
-#         # UP:    { CALL: REJECT,   PUT: REJECT }
-#         # DOWN:  { CALL: REJECT, PUT: REJECT }
-#         RANGE: { CALL: PASS,   PUT: PASS }   # ← clave: no bloquear el lateral
-#         # RANGE: { CALL: REJECT,   PUT: REJECT }   # ← clave: no bloquear el lateral
-#   - name: trend_regime
-#     params:
-#       window: 30
-#       min_efficiency: 0.45
-#       min_net_move_ratio: 3.0
-#       policy:
-#         UP:    { CALL: REJECT, PUT: INVERT }  # alcista + CALL se rechaza; + PUT se invierte a CALL
-#         DOWN:  { CALL: INVERT, PUT: REJECT }
-#         RANGE: { CALL: PASS,   PUT: PASS }
+filters:
+  - name: saturated_prob_gate
+    params: {max_prob: 0.95, entry_only: true}
+  - name: momentum_confirmation_gate # ZScoreReversionStrategy
+    params: {min_run: 3, directions: [CALL, PUT], entry_only: true}
+  - name: trend_regime # VolatilitySqueezeStrategy
+    params:
+      window: 20 #20
+      min_efficiency: 0.30 # 0.30
+      min_net_move_ratio: 2.0
+      require_slope_agreement: true
+      entry_only: true
+      on_insufficient_data: REJECT
+      policy:
+        UP:    { CALL: PASS,   PUT: REJECT }
+        DOWN:  { CALL: REJECT, PUT: PASS }
+        # UP:    { CALL: REJECT,   PUT: PASS }
+        # DOWN:  { CALL: PASS, PUT: REJECT }
+        # UP:    { CALL: REJECT,   PUT: REJECT }
+        # DOWN:  { CALL: REJECT, PUT: REJECT }
+        RANGE: { CALL: PASS,   PUT: PASS }   # ← clave: no bloquear el lateral
+        # RANGE: { CALL: REJECT,   PUT: REJECT }   # ← clave: no bloquear el lateral
+  - name: trend_regime
+    params:
+      window: 30
+      min_efficiency: 0.45
+      min_net_move_ratio: 3.0
+      policy:
+        UP:    { CALL: REJECT, PUT: INVERT }  # alcista + CALL se rechaza; + PUT se invierte a CALL
+        DOWN:  { CALL: INVERT, PUT: REJECT }
+        RANGE: { CALL: PASS,   PUT: PASS }
 
 strategy_filters:
   shannon_entropy:
@@ -146,20 +146,12 @@ strategy_filters:
           min_efficiency: 0.30 # 0.30
           min_net_move_ratio: 2.0
           require_slope_agreement: true
-          entry_only: true
+          entry_only: false
           on_insufficient_data: REJECT
           policy:
-            # UP:    { CALL: PASS,   PUT: REJECT }
-            # DOWN:  { CALL: REJECT, PUT: PASS }
-            # UP:    { CALL: REJECT,   PUT: PASS }
-            # DOWN:  { CALL: PASS, PUT: REJECT }
-            
-            # UP:    { CALL: REJECT,   PUT: INVERT }
-            # DOWN:  { CALL: REJECT, PUT: INVERT }
-            RANGE: { CALL: PASS,   PUT: INVERT }   # ← clave: no bloquear el lateral
-            
-            # RANGE: { CALL: REJECT,   PUT: REJECT }   # ← clave: no bloquear el lateral
-            # RANGE: { CALL: PASS,   PUT: PASS }   # ← clave: no bloquear el lateral
+            UP:    { CALL: REJECT,   PUT: PASS } # CALL: INVERT - PUT: PASS (OK)
+            DOWN:  { CALL: INVERT, PUT: REJECT } # CALL: INVERT - PUT: REJECT (OK)
+            RANGE: { CALL: REJECT,   PUT: REJECT }   # CALL: PASS (OK)
 
 ensemble:
   mode: sequential

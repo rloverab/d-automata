@@ -41,6 +41,27 @@ from dautomata.core.ensemble import (
 
 logger = logging.getLogger(__name__)
 
+def _resolve_ensemble_config(
+    *,
+    ensemble: EnsembleConfig | None,
+    profile: str,
+    strategy_name: str,
+    ignore_profile_ensemble: bool = False,
+) -> EnsembleConfig | None:
+    """Precedencia: inyección explícita > YAML del perfil (salvo override) > lista CLI por comas > None.
+
+    `ignore_profile_ensemble=True` (solo cuando el usuario pasó --strategy explícitamente)
+    omite la sección `ensemble:` del perfil para que la CLI tenga la última palabra.
+    El default False conserva el comportamiento histórico (YAML precede a la CLI).
+    """
+    if ensemble is not None:
+        return ensemble
+    ens_cfg = None if ignore_profile_ensemble else load_ensemble_config(profile=profile)
+    if ens_cfg is None and "," in strategy_name:
+        ens_cfg = EnsembleConfig(strategies=[
+            StrategyEntry(name=n.strip()) for n in strategy_name.split(",") if n.strip()
+        ])
+    return ens_cfg
 
 class TradingEngine:
     def __init__(
@@ -55,6 +76,7 @@ class TradingEngine:
         risk: RiskConfig | None = None,
         filters: list[Filter] | None = None,
         ensemble: EnsembleConfig | None = None,
+        ignore_profile_ensemble: bool = False,   # NUEVO: override explícito de CLI
     ):
         md_config = ReconnectionConfig(
             mode=mode,
@@ -142,11 +164,26 @@ class TradingEngine:
         # 2) Estrategia / filtros / ensemble (opt-in; single-strategy intacto)
         # ------------------------------------------------------------------ #
         self.ensemble: StrategyEnsemble | None = None
-        ens_cfg = ensemble if ensemble is not None else load_ensemble_config(profile=profile)
-        if ens_cfg is None and "," in strategy_name:
-            ens_cfg = EnsembleConfig(strategies=[
-                StrategyEntry(name=n.strip()) for n in strategy_name.split(",") if n.strip()
-            ])
+        ens_cfg = _resolve_ensemble_config(
+            ensemble=ensemble,
+            profile=profile,
+            strategy_name=strategy_name,
+            ignore_profile_ensemble=ignore_profile_ensemble,
+        )
+        if (
+            ens_cfg is not None
+            and ensemble is None
+            and not ignore_profile_ensemble
+            and strategy_name != "shannon_entropy"  # default histórico de la CLI
+            and {n.strip() for n in strategy_name.split(",") if n.strip()}
+            != {e.name for e in ens_cfg.strategies}
+        ):
+            logger.warning(
+                "⚠️ El perfil '%s' define un ensemble %s que PRECEDE a --strategy=%s; "
+                "se ejecutará el ensemble del perfil (default histórico). "
+                "Pase --strategy explícitamente para forzar override.",
+                profile, sorted(e.name for e in ens_cfg.strategies), strategy_name,
+            )
 
         if ens_cfg is not None:
             self.ensemble = build_ensemble(ens_cfg, profile=profile)
